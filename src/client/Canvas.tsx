@@ -62,6 +62,8 @@ import { SeedanceFrameRole } from './SeedanceFrameRoles'
 import { KlingReferenceRole } from './KlingReferenceRole'
 import { CanvasReviewState, ReviewContext } from './reviewState'
 import { SeedanceReviewDialog } from './SeedanceReviewDialog'
+import { SeedanceBatchReviewDialog } from './SeedanceBatchReviewDialog'
+import { ReviewBatchSession } from './reviewBatch'
 import { CanvasTextSelectionProvider } from './canvasTextSelection'
 import { useNodeDeleteConfirmation } from './useNodeDeleteConfirmation'
 import type { UploadActivity } from './resumableUploads'
@@ -82,6 +84,11 @@ import { useCanvasPresentation } from './useCanvasPresentation'
 import { AgentCursorLayer } from './AgentCursorLayer'
 import { NodeInspection, PresentedTaskEditor } from './NodeInspection'
 import { AgentNodeHighlight } from './AgentNodeHighlight'
+import { MediaImportDialog, MediaImportMenu } from './MediaImportDialog'
+import { NodeContextMenu } from './NodeContextMenu'
+import { nodeMenuTarget } from './nodeMenuTarget'
+import type { NodeMenuTarget } from './useCanvasNodeClipboard'
+import type { ReviewProvider } from '../shared/seedanceReview'
 
 const EMPTY_TASKS: TaskSummary[] = []
 const EMPTY_ASSETS: Asset[] = []
@@ -232,7 +239,13 @@ export function CanvasWorkspace({ api, workspace, title, onBack, active = true, 
   }, [active, pageVisible, handoffNoticeId, dismissedHandoffNotice])
   const reviewState = useMemo(() => new CanvasReviewState(api, workspace), [api, workspace])
   const [reviewAsset, setReviewAsset] = useState<Asset>()
-  const reviewEnvironment = useMemo(() => ({ state: reviewState, open: setReviewAsset }), [reviewState])
+  const [reviewProvider, setReviewProvider] = useState<ReviewProvider>()
+  const [reviewBatch, setReviewBatch] = useState<ReviewBatchSession>()
+  const batchSessions = useRef(new Map<string, ReviewBatchSession>())
+  useEffect(() => () => { for (const session of batchSessions.current.values()) session.stop() }, [])
+  const reviewEnvironment = useMemo(() => ({ state: reviewState, open: (asset: Asset, provider?: ReviewProvider) => {
+    setReviewProvider(provider); setReviewAsset(asset)
+  } }), [reviewState])
   useEffect(() => { reviewState.setActive(active && pageVisible); return () => reviewState.setActive(false) }, [reviewState, active, pageVisible])
   const loadingRoot = useRef<HTMLDivElement>(null)
   const loadingEnvironment = useNodeLoadingEnvironment(loadingRoot, active && pageVisible)
@@ -256,6 +269,7 @@ export function CanvasWorkspace({ api, workspace, title, onBack, active = true, 
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({})
   const [panning, setPanning] = useState(false)
   const [showSettings, setShowSettings] = useState(false)
+  const [showMediaImport, setShowMediaImport] = useState(false)
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('storage')
   const [preview, setPreview] = useState<Asset | null>(null)
   const [preparingUploads, setPreparingUploads] = useState(0)
@@ -469,7 +483,7 @@ export function CanvasWorkspace({ api, workspace, title, onBack, active = true, 
   }, [edit, marquee.blocksNativeSelection, selectionId])
   const creationEnvironment = useMemo(() => ({ assets, tasks, models, expandedGroups }), [assets, tasks, models, expandedGroups])
   const selectCreated = useCallback((id: string) => { setSelected([id]); setSelectedEdges([]); setPlayingNode(null) }, [])
-  const interactionEnabled = active && !readOnly && pageVisible && !!state && !showSettings && !showTasks && !preview && !reviewAsset && !nodeDeletion.modal && !leaving
+  const interactionEnabled = active && !readOnly && pageVisible && !!state && !showSettings && !showTasks && !preview && !reviewAsset && !reviewBatch && !nodeDeletion.modal && !leaving
   const creation = useNodeCreationMenu({
     container, enabled: interactionEnabled,
     workspace, graph, getGraph: canvas.getGraph, environment: creationEnvironment, screenToFlowPosition: flow.screenToFlowPosition,
@@ -478,6 +492,20 @@ export function CanvasWorkspace({ api, workspace, title, onBack, active = true, 
   const connections = useCanvasConnections({ container, enabled: interactionEnabled, workspace, selectionId, selected,
     environment: creationEnvironment, getGraph: canvas.getGraph, edit, report, creation })
   const downloads = useMemo(() => selectionDownloads(graph, selected, creationEnvironment), [graph, selected, creationEnvironment])
+  const batchEligibility = useRef({ enabled: false, downloads })
+  batchEligibility.current = { enabled: active && pageVisible && !readOnly && !!state && !showSettings && !showTasks && !leaving, downloads }
+  const reviewSelected = useCallback(() => {
+    if (!downloads.length) return
+    const key = downloads.map((asset) => asset.id).sort().join(',')
+    // Keep unresolved requests across closing/reopening; a completed batch can be reviewed afresh.
+    for (const [id, session] of batchSessions.current) if (!session.resumable()) batchSessions.current.delete(id)
+    const session = batchSessions.current.get(key) ?? new ReviewBatchSession(reviewState, downloads)
+    batchSessions.current.set(key, session); setReviewBatch(session)
+  }, [downloads, reviewState])
+  const batchAssetEligible = useCallback((asset: Asset) => {
+    const current = batchEligibility.current
+    return current.enabled && current.downloads.some((item) => item.id === asset.id && item.nodeId === asset.nodeId && item.bytes === asset.bytes && item.createdAt === asset.createdAt)
+  }, [])
   const downloadSelected = useCallback(() => {
     for (const asset of downloads) {
       const link = document.createElement('a'); link.href = api.media(workspace, asset.id, true); link.download = asset.filename; link.click()
@@ -485,8 +513,8 @@ export function CanvasWorkspace({ api, workspace, title, onBack, active = true, 
   }, [downloads, api, workspace])
   const group = useMemo(() => interactionEnabled && !marquee.selecting ? selectionFrame(nodes, selectionId, {
     ids: selected, connectable: selectionOutputs(graph, selected, creationEnvironment).length > 0,
-    downloadable: downloads.length > 0, onDownload: downloadSelected,
-  }) : undefined, [interactionEnabled, marquee.selecting, nodes, selectionId, selected, graph, creationEnvironment, downloads.length, downloadSelected])
+    downloadable: downloads.length > 0, onDownload: downloadSelected, onReview: reviewSelected,
+  }) : undefined, [interactionEnabled, marquee.selecting, nodes, selectionId, selected, graph, creationEnvironment, downloads.length, downloadSelected, reviewSelected])
   const selectPasted = useCallback((ids: string[]) => { setSelected(ids); setSelectedEdges([]); setPlayingNode(null) }, [])
   const clipboard = useCanvasNodeClipboard({
     container, enabled: interactionEnabled, workspace, selected, environment: creationEnvironment,
@@ -494,10 +522,10 @@ export function CanvasWorkspace({ api, workspace, title, onBack, active = true, 
     // Clipboard inputs were validated as a whole; do not infer modes through empty old references.
     edit: editGraph, select: selectPasted, report, notifySuccess: canvas.notifySuccess, closeCreation: creation.close,
   })
-  const copyAt = (event: React.MouseEvent | MouseEvent, ids: string[]) => {
+  const copyAt = (event: React.MouseEvent | MouseEvent, ids: string[], target?: NodeMenuTarget) => {
     if (!interactionEnabled || nativeClipboardTarget(event.target)) return
     event.preventDefault(); event.stopPropagation()
-    clipboard.showCopy({ x: event.clientX, y: event.clientY }, ids)
+    clipboard.showCopy({ x: event.clientX, y: event.clientY }, ids, target)
   }
   const paneContextMenu = (event: React.MouseEvent | MouseEvent) => {
     const screen = blankCanvasPoint(container.current, event)
@@ -508,6 +536,14 @@ export function CanvasWorkspace({ api, workspace, title, onBack, active = true, 
       copyAt(event, selected); return
     }
     creation.onPaneContextMenu(event); clipboard.probePaste(screen)
+  }
+  const selectionContextMenu = (event: React.MouseEvent | MouseEvent) => {
+    const point = flow.screenToFlowPosition({ x: event.clientX, y: event.clientY })
+    // React Flow's selected-group overlay can receive the event above an expanded card.
+    // It identifies the stack for collapse, but cannot identify a covered media output.
+    const covered = [...nodes].reverse().find((node) => node.data.expanded && point.x >= node.position.x && point.y >= node.position.y
+      && point.x <= node.position.x + (node.width ?? 0) && point.y <= node.position.y + (node.height ?? 0))
+    copyAt(event, selected, covered ? { nodeId: covered.id } : undefined)
   }
   const shortcut = (key: string) => <><Modifier mac={isMacPlatform()} /><span>{key}</span></>
   const clipboardIcon = (paste: boolean) => <svg width="20" height="20" viewBox="0 0 24 24" fill="none"
@@ -604,9 +640,10 @@ export function CanvasWorkspace({ api, workspace, title, onBack, active = true, 
         onConnect={connections.onConnect} onConnectStart={connections.onConnectStart} onConnectEnd={connections.onConnectEnd}
         onPaneContextMenu={paneContextMenu} onMoveStart={() => { creation.close(); clipboard.close() }}
         onNodeContextMenu={(event, node) => {
-          if (node.type === 'media') copyAt(event, selected.includes(node.id) ? selected : [node.id])
+          if (node.type === 'media') copyAt(event, selected.includes(node.id) ? selected : [node.id],
+            nodeMenuTarget(graph, creationEnvironment, node.id, event.target))
         }}
-        onSelectionContextMenu={(event) => copyAt(event, selected)}
+        onSelectionContextMenu={selectionContextMenu}
         defaultViewport={graph.viewport} minZoom={0.1} maxZoom={2.5}
         onMoveEnd={(_event, viewport) => edit((current) => ({ ...current, viewport }))}
         onPaneClick={() => { setSelected([]); setSelectedEdges([]); setPlayingNode(null) }}
@@ -666,14 +703,20 @@ export function CanvasWorkspace({ api, workspace, title, onBack, active = true, 
           disabled: entry.disabled, disabledReason: entry.disabledReason, onSelect: () => creation.choose(entry.kind) })),
           ...(!creation.menu.reference ? [{ id: 'paste', label: '粘贴', icon: clipboardIcon(true), shortcut: shortcut('V'),
             disabled: !!clipboard.pasteStatus, disabledReason: clipboard.pasteStatus, onSelect: () => void clipboard.paste() }] : [])]} />}
-      {clipboard.menu && <UiPointMenu label="节点操作" point={clipboard.menu.screen}
+      {clipboard.menu && <NodeContextMenu menu={clipboard.menu} graph={graph} environment={creationEnvironment}
         bounds={() => container.current?.getBoundingClientRect()} onClose={() => clipboard.close(true)}
-        onSelect={() => void clipboard.copy()}
-        items={[{ id: 'copy', label: '复制', icon: clipboardIcon(false), shortcut: shortcut('C'), onSelect: () => void clipboard.copy() }]} />}
+        copyIcon={clipboardIcon(false)} copyShortcut={shortcut('C')} onCopy={() => void clipboard.copy()}
+        onDownload={(asset) => {
+          for (const item of asset ? [asset] : selectionDownloads(graph, clipboard.menu!.ids, creationEnvironment)) {
+            const link = document.createElement('a'); link.href = api.media(workspace, item.id, true); link.download = item.filename; link.click()
+          }
+        }}
+        onOpen={onOpen} onRotate={onRotate} onExpand={onExpand} onResult={onResult} />}
       {state && !graph.nodes.length && <div className="dc-welcome"><span className="dc-welcome-symbol">✦</span><h1>从一个想法开始</h1><p>创建生成节点，或者导入你的素材。<br />连接参考图，让每一步创作都有迹可循。</p><div><UiButton variant="primary" disabled={readOnly} onClick={() => addNode('image-generation')}><MediaIcon kind="image" size={22} />图片生成</UiButton><UiButton variant="outline" disabled={readOnly} onClick={() => addNode('video-generation')}><MediaIcon kind="video" size={22} />视频生成</UiButton></div></div>}
       <div className="dc-tools"><UiActionMenu label="添加节点" variant="primary" disabled={readOnly || !active || !state} side="top" gap={14}
         items={CREATABLE_NODES.map(({ kind, icon }) => ({ id: kind, label: NodeLabels[kind], icon: icon === 'tts' ? <TtsIcon size={22} /> : <MediaIcon kind={icon} size={22} />, onSelect: () => addNode(kind) }))}>＋ 添加节点</UiActionMenu><span className="dc-tool-divider" />
-        <UiButton disabled={readOnly || !state} onClick={() => { importIntent.current = null; if (fileInput.current) { fileInput.current.accept = 'image/*,video/*,audio/*'; fileInput.current.value = ''; fileInput.current.click() } }}>上传素材</UiButton>
+        <MediaImportMenu disabled={readOnly || !active || !state} onCanvas={() => setShowMediaImport(true)}
+          onUpload={() => { importIntent.current = null; if (fileInput.current) { fileInput.current.accept = 'image/*,video/*,audio/*'; fileInput.current.value = ''; fileInput.current.click() } }} />
         <UiButton disabled={readOnly} title="保存画布" onClick={() => void canvas.flush().catch(() => {})}>保存</UiButton>
         <span className="dc-node-count">{graph.nodes.length} 节点</span>
         <span className="dc-tool-divider" /><KeyboardGuide enabled={interactionEnabled} container={container} />
@@ -682,9 +725,22 @@ export function CanvasWorkspace({ api, workspace, title, onBack, active = true, 
     </div></CanvasTextSelectionProvider>
     <input ref={fileInput} type="file" multiple hidden onChange={(event) => { const files = [...event.target.files ?? []]; for (const file of files) void uploadFile(file); importIntent.current = null }} />
     {nodeDeletion.modal}
+    {active && showMediaImport && <CanvasTextSelectionProvider><MediaImportDialog api={api} destination={workspace} disabled={readOnly} onClose={() => setShowMediaImport(false)}
+      prepare={async () => {
+        await canvas.flush()
+        const rect = container.current?.getBoundingClientRect()
+        return flow.screenToFlowPosition({ x: (rect?.left ?? 0) + 160, y: (rect?.top ?? 0) + 160 })
+      }}
+      onImported={async (result) => {
+        await canvas.refresh(); await reviewState.refresh()
+        setSelected(result.nodeIds); setSelectedEdges([])
+        canvas.notifySuccess(`已引入 ${result.nodeIds.length} 份素材`)
+      }} /></CanvasTextSelectionProvider>}
     {active && showSettings && <Modal label="无限画布" className="dc-settings-modal" onClose={() => { setShowSettings(false); loadModels(); void reviewState.refresh() }}><CanvasSettings api={api} showTitle={false} initialTab={settingsTab} onChanged={() => { loadModels(); void reviewState.refresh() }} /></Modal>}
-    {active && reviewAsset && <SeedanceReviewDialog key={reviewAsset.id} asset={reviewAsset} onClose={() => setReviewAsset(undefined)}
+    {active && reviewAsset && <SeedanceReviewDialog key={`${reviewAsset.id}:${reviewProvider ?? ''}`} asset={reviewAsset} initialProvider={reviewProvider} onClose={() => setReviewAsset(undefined)}
       onSettings={() => { setReviewAsset(undefined); setSettingsTab('review'); setShowSettings(true) }} />}
+    {active && reviewBatch && <SeedanceBatchReviewDialog session={reviewBatch} eligible={batchAssetEligible} enabled={batchEligibility.current.enabled}
+      onClose={() => setReviewBatch(undefined)} onSettings={() => { setSettingsTab('review'); setShowSettings(true) }} />}
     {active && showTasks && <TaskDialog api={api} initialTask={taskDetailTarget} readOnly={readOnly} onClose={() => { setShowTasks(false); setTaskDetailTarget(undefined) }} />}
     {active && preview && (preview.kind === 'audio'
       ? <Modal label={preview.filename} onClose={() => setPreview(null)} wide><Media asset={preview} api={api} workspace={workspace} /></Modal>

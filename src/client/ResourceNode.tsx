@@ -15,7 +15,7 @@ import { NodeLoading, NodeLoadingBoundary, useNodeMediaLoading } from './NodeLoa
 import { ReviewButton } from './ReviewControls'
 import { observeVisibility } from './observeVisibility'
 
-function ActionIcon({ action }: { action: 'rotate' | 'download' | 'expand' }) {
+export function ActionIcon({ action }: { action: 'rotate' | 'download' | 'expand' }) {
   return <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     {action === 'rotate' ? <><path d="M20 9a8 8 0 1 0 0 6M20 4v5h-5" /><path d="m8 10 5-2 2 5-5 2z" /></>
       : action === 'download' ? <><path d="M12 3v12m-4-4 4 4 4-4M4 16v4h16v-4" /></>
@@ -24,7 +24,7 @@ function ActionIcon({ action }: { action: 'rotate' | 'download' | 'expand' }) {
 }
 export const ResourceNode = memo((props: Parameters<typeof ResourceNodeBody>[0]) =>
   <NodeLoadingBoundary><ResourceNodeBody {...props} /></NodeLoadingBoundary>)
-function ResourceNodeBody({ node, asset, task, selected, api, workspace, rotation, playing, onRename, onRotate, onPlay, onStop, onOpen, onFocus, onSize }: {
+function ResourceNodeBody({ node, asset, task, selected, api, workspace, rotation, playing, onRename, onRotate, onPlay, onStop, onOpen, onSize }: {
   node: CanvasNode; asset: Asset; task?: TaskSummary; selected: boolean; api: CanvasApi; workspace: string
   rotation: number; playing: boolean
   onRename: (id: string, title: string) => void; onRotate: (id: string, assetId: string) => void
@@ -68,7 +68,7 @@ function ResourceNodeBody({ node, asset, task, selected, api, workspace, rotatio
         // Handle resources before React Flow's native double-click zoom listener.
         if (event.target instanceof Element && event.target.closest('.dc-video-controls')) return
         event.preventDefault(); event.stopPropagation()
-        onFocus(node.id)
+        onOpen(asset)
       }}>
       {visible && <SignedImage api={api} canvas={workspace} assetId={asset.id} alt={node.title} draggable={false} decoding="async"
           style={{ width: size.imageWidth, height: size.imageHeight, transform: `translate(-50%, -50%) rotate(${rotation}deg)` }}

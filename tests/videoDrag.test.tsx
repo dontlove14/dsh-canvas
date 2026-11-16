@@ -2,7 +2,7 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { ReactFlowProvider } from '@xyflow/react'
-import { XYDrag, type InternalNodeBase, type NodeBase } from '@xyflow/system'
+import { XYDrag, XYPanZoom, type InternalNodeBase, type NodeBase } from '@xyflow/system'
 import { afterEach, expect, it, vi } from 'vitest'
 import { ResourceNode } from '../src/client/ResourceNode'
 import { GenerationNode } from '../src/client/GenerationNode'
@@ -13,11 +13,77 @@ import type { TaskSummary } from '../src/shared/v2'
 
 let root: Root | undefined
 let driver: ReturnType<typeof XYDrag> | undefined
+let zoomDriver: ReturnType<typeof XYPanZoom> | undefined
 afterEach(() => {
   driver?.destroy(); driver = undefined
+  zoomDriver?.destroy(); zoomDriver = undefined
   act(() => root?.unmount()); root = undefined
   document.body.replaceChildren(); vi.restoreAllMocks(); vi.unstubAllGlobals()
 })
+
+it.each((['resource', 'generation', 'generation-batch', 'history-collapsed', 'history-expanded'] as const)
+  .flatMap((branch) => (['image', 'video'] as const).map((kind) => [branch, kind] as const)))(
+  'opens the exact %s %s media on double-click before native canvas zoom', async (branch, kind) => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    vi.stubGlobal('IntersectionObserver', class {
+      constructor(private notify: (entries: Array<{ target: Element; time: number; isIntersecting: boolean }>) => void) {}
+      observe(target: Element) { this.notify([{ target, time: 0, isIntersecting: true }]) }; disconnect() {}
+    })
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
+    const api = new CanvasApi()
+    vi.spyOn(api, 'mediaUrls').mockImplementation(async (_canvas, items) => ({
+      items: items.map((item) => ({ ...item, url: `https://assets.example/${item.assetId}`, expiresAt: Date.now() + 3600000 })),
+    }))
+    const asset: Asset = { id: crypto.randomUUID(), kind, filename: `原文件.${kind === 'image' ? 'png' : 'mp4'}`,
+      mime: kind === 'image' ? 'image/png' : 'video/mp4', bytes: 100, width: 320, height: 180, createdAt: 1 }
+    const previous = { ...asset, id: crypto.randomUUID(), filename: `旧${asset.filename}` }
+    const node: CanvasNode = { id: crypto.randomUUID(), kind: `${kind}-${branch === 'resource' ? 'asset' : 'generation'}`,
+      title: '素材', position: { x: 0, y: 0 }, assetId: branch === 'resource' ? asset.id : null,
+      selectedResultId: null, modelId: null, prompt: '', params: null }
+    const task: TaskSummary = { id: crypto.randomUUID(), nodeId: node.id, workspaceId: 'w', status: 'completed',
+      resultIds: [asset.id], createdAt: 2, updatedAt: 2 }
+    const cards = [{ task, results: [asset] }, { task: { ...task, id: crypto.randomUUID(), resultIds: [previous.id], createdAt: 1 }, results: [previous] }]
+    const onOpen = vi.fn(), onFocus = vi.fn(), noop = () => {}
+    const common = { node, asset, api, workspace: 'w', selected: true, playing: kind === 'video',
+      onRename: noop, onPlay: noop, onStop: noop, onOpen, onSize: noop }
+    const host = document.createElement('div'); document.body.append(host); root = createRoot(host)
+    await act(async () => root!.render(<ReactFlowProvider><div className="react-flow__renderer">
+      {branch === 'resource' ? <ResourceNode {...common} rotation={0} onRotate={noop} onFocus={onFocus} />
+        : branch.startsWith('generation') ? <GenerationNode {...common} results={branch === 'generation-batch' ? [asset, previous] : [asset]}
+          task={task} expanded={false} onResult={noop} onExpand={noop} />
+          : <HistoryNode {...common} cards={cards} connectedAssets={[]} expanded={branch === 'history-expanded'} onExpand={noop} />}
+    </div></ReactFlowProvider>))
+    const renderer = host.querySelector<HTMLElement>('.react-flow__renderer')!
+    renderer.getBoundingClientRect = () => ({ x: 0, y: 0, left: 0, top: 0, right: 900, bottom: 600, width: 900, height: 600, toJSON() {} })
+    zoomDriver = XYPanZoom({ domNode: renderer, minZoom: .1, maxZoom: 2.5, translateExtent: [[-Infinity, -Infinity], [Infinity, Infinity]],
+      viewport: { x: 15, y: 25, zoom: .5 }, onPanZoomEnd: noop, onDraggingChange: noop })
+    zoomDriver.update({ panOnScroll: true, panOnDrag: [1, 2], selectionOnDrag: true, zoomOnDoubleClick: true,
+      zoomOnScroll: false, zoomOnPinch: true, panOnScrollMode: 'free' as any, panOnScrollSpeed: 1, preventScrolling: true,
+      panActivationKeyPressed: false, zoomActivationKeyPressed: false, userSelectionActive: false, connectionInProgress: false,
+      noWheelClassName: 'nowheel', noPanClassName: 'nopan', lib: 'react', paneClickDistance: 0, onTransformChange: noop })
+    const nativeReached = vi.fn()
+    renderer.addEventListener('dblclick', nativeReached, true)
+    const frames = host.querySelectorAll('.dc-resource-frame,.dc-generation-media')
+    const frame = frames[branch === 'history-expanded' ? 1 : 0]
+    const expected = branch === 'history-expanded' ? previous : asset
+    const viewport = zoomDriver.getViewport()
+    const event = new MouseEvent('dblclick', { bubbles: true, cancelable: true, clientX: 160, clientY: 100 })
+    await act(async () => frame.dispatchEvent(event))
+    expect(event.defaultPrevented).toBe(true)
+    expect(onOpen).toHaveBeenCalledExactlyOnceWith(expected)
+    expect(onFocus).not.toHaveBeenCalled()
+    expect(nativeReached).not.toHaveBeenCalled()
+    expect(zoomDriver.getViewport()).toEqual(viewport)
+    onOpen.mockClear()
+    for (const control of host.querySelectorAll('.dc-video-controls')) {
+      await act(async () => control.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true })))
+    }
+    await act(async () => host.querySelector('.dc-resource-title')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })))
+    expect(onOpen).not.toHaveBeenCalled()
+    expect(host.querySelector('.dc-resource-title input')).toBeTruthy()
+  },
+)
 
 it.each([
   ['resource', 1], ['generation', 2], ['history-collapsed', 1], ['history-expanded', 2],

@@ -1,8 +1,18 @@
 # 无限画布 · DeepSeek Harness 插件
 
+0.2.158：框选媒体时，顶部按钮组增加“Seedance 送审”，批量跳过审核通过项并提交未送审/失败素材；展开堆叠的任意卡片右键均可收起。见[批量送审](docs/adr/0113-selected-media-batch-review-and-stack-collapse.md)。
+
+0.2.157：节点右键增加下载、放大查看、旋转、堆叠与 Seedance 送审等已有操作；审核通过显示“审核已通过”并禁用，失败支持“重新送审”。展开后操作针对右键点到的具体素材，原按钮保留。见[节点右键](docs/adr/0112-node-context-actions-and-review-status.md)。
+
+0.2.156：图片和视频画面双击统一放大查看原文件，普通资源、单份生成和堆叠/历史素材操作一致；不再同时放大画布视口。见[双击查看](docs/adr/0111-consistent-media-double-click-preview.md)。
+
+0.2.155：底部“上传素材”支持从其他画布多选引入图片、视频和音频，底部徽章可移除选择；每份复制为独立媒体节点，并继承符合条件的 Seedance 已通过信息。见[跨画布素材](docs/adr/0110-cross-canvas-independent-media-import.md)。
+
+0.2.154：消息里的协同提示改为小胶囊，显示子 Agent 名称、循环工作视频与工作 / 完成图标；胶囊无点击操作，按主 Agent 调用位置显示。见[消息胶囊](docs/adr/0109-inline-agent-dispatch-capsules.md)。
+
 0.2.153：Agent在正式分镜/生图规格前确认对应模型，按当前型号能力规划生成片段，并自动加载GPT Image、Banana、Seedream、Seedance、MiniMax、Wan或Kling提示词方法。详见[模型创作流程](docs/adr/0108-model-first-planning-and-family-prompt-skills.md)。
 
-<!-- 文档类型：说明；负责人：项目维护者；最近核对：2026-11-12。 -->
+<!-- 文档类型：说明；负责人：项目维护者；最近核对：2026-11-16。 -->
 
 <p align="center">
   <img src="src/client/brandLogo.png" alt="无限画布首页：Agent 对话与素材创作画布">
@@ -225,7 +235,7 @@ dsh --profile canvas-test --port 8080
 
 ## 查看 Agent 空间
 
-Agent 空间是当前根会话中查看智能体运行状态、任务委派、公开过程与成果回传的统一可视化功能。主 Agent 派发专业或画布执行任务时，聊天立即出现派发卡片。输入框上方右侧显示可缩小的Agent 空间容器：缩小时为 Voice Ring 与顶部状态气泡，展开后为真实智能体圆点和有方向的委派曲线，工作圆点呼吸，空闲置灰。点击派发卡片、圆点或任务列表可在同一容器阅读公开消息、工具返回、实际回执与已保存成果，不新开右侧协作页签。完成后入口保留，历史更新不抢滚动。执行完成、主 Agent 接续与用户认可分别显示；观察不重新执行。正式名称与对接边界见[ADR-0093](docs/adr/0093-agent-space-name-and-integration-boundaries.md)，界面实现见[ADR-0092](docs/adr/0092-floating-agent-collaboration-network.md)。
+Agent 空间展示当前根会话中的智能体运行与协作。对话左上浮卡展开为办公室，缩小为正在工作的角色站台；同角色并行实例只显示一个形象。主 Agent 调用专业或画布执行任务时，消息流在该调用位置立即出现小胶囊：左侧循环该角色的正面工作视频，中间显示名称，右侧工作时使用 Thinking Orbs 的 Agent planning 动画，完成后使用绿色对号，受阻或中断保留异常标记。胶囊没有点击操作；原公开工具记录和宿主回执继续保留，子级完成不代表用户认可。见[Agent 空间](docs/adr/0100-agent-space-upper-left-card-and-working-podiums.md)与[消息胶囊](docs/adr/0109-inline-agent-dispatch-capsules.md)。
 
 ## 使用许可
 

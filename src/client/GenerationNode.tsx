@@ -55,7 +55,7 @@ function GenerationNodeBody({ node, asset, results, task, selected, expanded, ap
       </div>)}
     {!asset ? <div className="dc-generation-empty"><GenerationGlyph video={node.kind === 'video-generation'} /></div>
       : <div className="dc-generation-grid" style={{ gridTemplateColumns: `repeat(${size.columns}, ${size.cell.width}px)` }}>
-        {shown.map((item, index) => <div key={item.id} className={`dc-generation-cell ${item.id === asset.id ? 'main' : ''}`} style={{ width: size.cell.width, height: size.cell.height }}>
+        {shown.map((item, index) => <div key={item.id} className={`dc-generation-cell ${item.id === asset.id ? 'main' : ''}`} data-asset-id={item.id} style={{ width: size.cell.width, height: size.cell.height }}>
           <ResultMedia asset={item} api={api} workspace={workspace} playing={playing && selected && (expanded ? playingAsset === item.id : true)}
             onPlay={() => { setPlayingAsset(item.id); onPlay(node.id) }} onStop={() => onStop(node.id)} onOpen={() => onOpen(item)}
             onDimensions={(width, height) => { if (item.id === asset.id) setDimensions((current) => current?.id === item.id && current.width === width && current.height === height ? current : { id: item.id, width, height }) }} />
@@ -96,7 +96,7 @@ export function ResultMedia({ asset, api, workspace, playing, onPlay, onStop, on
     return () => document.removeEventListener('visibilitychange', hide)
   }, [onStop])
   return <div ref={frame} className="dc-generation-media" onClick={() => { if (asset.kind === 'video') onPlay() }}
-    onDoubleClick={(event) => { if ((event.target as Element).closest('.dc-video-controls')) return; event.preventDefault(); event.stopPropagation(); onOpen() }}>
+    onDoubleClickCapture={(event) => { if ((event.target as Element).closest('.dc-video-controls')) return; event.preventDefault(); event.stopPropagation(); onOpen() }}>
     {visible && <SignedImage api={api} canvas={workspace} assetId={asset.id} alt={asset.filename} draggable={false} loading="lazy" decoding="async"
       onLoad={(event) => onDimensions(event.currentTarget.naturalWidth, event.currentTarget.naturalHeight)} />}
     {visible && playing && asset.kind === 'video' && <VideoPlayer key={asset.id} src={api.media(workspace, asset.id)} api={api} canvas={workspace} assetId={asset.id} autoPlay label={`播放 ${asset.filename}`} />}

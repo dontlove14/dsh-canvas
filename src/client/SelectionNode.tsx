@@ -3,9 +3,10 @@ import { NodeToolbar, Position, useUpdateNodeInternals, type Node, type NodeProp
 import { CanvasHandle } from './CanvasHandle'
 import { UiButton } from './ui'
 import { useCanvasTextSelectionScope } from './canvasTextSelection'
+import { ReviewIcon } from './ReviewControls'
 
 export type SelectionFlowNode = Node<{
-  ids: string[]; connectable: boolean; downloadable: boolean; onDownload: () => void
+  ids: string[]; connectable: boolean; downloadable: boolean; onDownload: () => void; onReview?: () => void
 }, 'selection'>
 
 export const SelectionNode = memo(function SelectionNode({ id, data, width, height }: NodeProps<SelectionFlowNode>) {
@@ -21,6 +22,9 @@ export const SelectionNode = memo(function SelectionNode({ id, data, width, heig
         </svg>
         下载
       </UiButton>
+      {data.downloadable && data.onReview && <UiButton aria-label="Seedance 送审选中素材" title="Seedance 送审选中素材" onClick={data.onReview}>
+        <ReviewIcon />Seedance 送审
+      </UiButton>}
     </NodeToolbar>
     <CanvasHandle type="source" disabled={!data.connectable} className="dc-selection-handle" />
   </div>

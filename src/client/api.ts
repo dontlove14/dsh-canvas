@@ -12,6 +12,7 @@ import { ChatAudioResultSchema, type ChatAudioHandle, type ChatAudioResult } fro
 import type { CanvasControl, AgentSessionState } from '../shared/agent'
 import type { PresentationState, PresentationAck, ViewReport } from '../shared/presentation'
 import type { ChatReference, ChatReferenceChoices, ChatReferenceBrowse } from '../shared/chatReferences'
+import type { ImportMediaItem, MediaImportInput, MediaImportResult } from '../shared/mediaImports'
 export { ApiError } from './resumableUploads'
 
 export class CanvasApi {
@@ -57,6 +58,12 @@ export class CanvasApi {
   }
   async deleteModel(id: string): Promise<PublicModel[]> { return (await this.request<ModelsResponse>('model-delete', { id }, { method: 'POST' })).models }
   catalog(): Promise<Catalog> { return this.request('catalog', {}) }
+  importMediaChoices(canvas: string, signal?: AbortSignal): Promise<{ items: ImportMediaItem[] }> {
+    return this.request('import-media', { canvas }, { signal, cache: 'no-store' })
+  }
+  importMedia(canvas: string, input: MediaImportInput): Promise<MediaImportResult> {
+    return this.request('import-media', { canvas }, this.json(input))
+  }
   catalogCommand(input: { operation: string; id?: string; name?: string; revision?: number; folderId?: string | null }): Promise<{ id: string }> {
     return this.request('catalog', {}, this.json({ ...input, requestId: crypto.randomUUID() }))
   }

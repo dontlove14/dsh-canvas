@@ -9,6 +9,7 @@ import css from './styles.css?inline'
 import agentCss from './agent.css?inline'
 import agentSpaceCss from './agentSpace.css?inline'
 import executorCursorsCss from './executorCursors.css?inline'
+import mediaImportsCss from './mediaImports.css?inline'
 import { CanvasApi } from './api'
 import { CanvasApp } from './Canvas'
 import { CanvasSettings } from './Settings'
@@ -121,7 +122,7 @@ export function apply(ctx: Context): void {
   ctx.effect(() => () => face.collaboration.close())
   ctx.inject(['sidebarRight', 'connection', 'sessions'], (scope) => {
     installCollaborationDispatch(scope, { client: face.collaboration, locate: (canvasId, nodeId) => openCanvasTab(scope.sidebarRight, canvasId, nodeId) }, (props) =>
-      <HarnessUiProvider components={components}><DispatchCard {...props} /></HarnessUiProvider>, (props) =>
+      <HarnessUiProvider components={components}><DispatchCard {...props} resources={spaceResources} /></HarnessUiProvider>, (props) =>
       <HarnessUiProvider components={components}><CollaborationLauncher {...props} resources={spaceResources} gate={spaceGate}
         getBinding={(id) => scope.sessions.binding(id as Parameters<typeof scope.sessions.binding>[0])} /></HarnessUiProvider>)
     scope.effect(() => scope.on('connection/reset', () => face.collaboration.reset()))
@@ -136,7 +137,7 @@ export function apply(ctx: Context): void {
   ctx.effect(() => {
     const style = document.createElement('style')
     style.dataset.plugin = name
-    style.textContent = `${flowCss}\n${css}\n${agentCss}\n${agentSpaceCss}\n${executorCursorsCss}`
+    style.textContent = `${flowCss}\n${css}\n${agentCss}\n${agentSpaceCss}\n${executorCursorsCss}\n${mediaImportsCss}`
     document.head.appendChild(style)
     return () => style.remove()
   })

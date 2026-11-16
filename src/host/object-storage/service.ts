@@ -6,6 +6,12 @@ import { AliyunStorage } from './aliyun'
 import type { StorageRecord, StorageCredentials, StorageFactory, ObjectStorageAdapter, SignOptions, ObjectHead } from './types'
 import { realpath } from 'node:fs/promises'
 import { fileHash } from '../media/files'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createWriteStream } from 'node:fs'
+import { Transform } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
 
 export class ObjectStorage {
   private adapters = new Map<string, ObjectStorageAdapter>()
@@ -81,6 +87,37 @@ export class ObjectStorage {
         throw new CanvasError('对象内容校验失败', 409, 'OBJECT_CHANGED')
       return result
     } finally { stream.destroy() }
+  }
+  /** Copy immutable bytes to a new key; retries accept only that exact object. */
+  async copy(source: ObjectLocator, target: ObjectLocator): Promise<ObjectHead> {
+    const adapter = await this.adapter(target.providerId, target.credentialRef)
+    const existing = await adapter.head(target.objectKey)
+    if (existing) return this.check(existing, target)
+    await this.verify(source)
+    if (source.providerId === target.providerId) {
+      try { return this.check(await adapter.copy(source, target.objectKey), target) }
+      catch (error) {
+        const receipt = await adapter.head(target.objectKey).catch(() => null)
+        if (receipt) return this.check(receipt, target)
+        throw error
+      }
+    }
+    // Cross-provider transfer is streamed to a private temporary directory.
+    const directory = await realpath(await mkdtemp(join(tmpdir(), 'dsh-media-copy-')))
+    try {
+      const file = join(directory, 'media')
+      let bytes = 0
+      const digest = createHash('sha256')
+      const verify = new Transform({ transform(chunk: Buffer, _encoding, callback) {
+        bytes += chunk.length
+        if (bytes > source.bytes) { callback(new CanvasError('源素材内容发生变化', 409, 'OBJECT_CHANGED')); return }
+        digest.update(chunk); callback(null, chunk)
+      } })
+      const stream = await (await this.adapter(source.providerId, source.credentialRef)).openRead(source)
+      await pipeline(stream, verify, createWriteStream(file, { flags: 'wx', mode: 0o600 }))
+      if (bytes !== source.bytes || digest.digest('hex') !== source.sha256) throw new CanvasError('源素材内容发生变化', 409, 'OBJECT_CHANGED')
+      return await this.publish(target, file)
+    } finally { await rm(directory, { recursive: true, force: true }) }
   }
   async sign(locator: ObjectLocator, options: SignOptions, fresh = false): Promise<{ url: string; expiresAt: number }> {
     const record = await this.record(locator.providerId)

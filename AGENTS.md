@@ -1,5 +1,15 @@
 # 开发交付规则
 
+- 框选送审与展开收起按[ADR-0113](docs/adr/0113-selected-media-batch-review-and-stack-collapse.md)：顶部原按钮组按真实下载清单去重并冻结，供应商/路径确认后逐项入原队列；通过/处理中/未知跳过，失败沿原任务/组，丢失回执保留原requestId，部分失败不重复已接收项。关闭/隐藏/撤权停止未发项，空历史不回退；任意展开卡片和框选覆盖层均可收起原节点，覆盖层不猜assetId，不改权限/图/DDL/身份。
+
+- 节点右键按[ADR-0112](docs/adr/0112-node-context-actions-and-review-status.md)：保留原按钮/复制，加入对应媒体与堆叠操作；冻结具体nodeId/assetId，核对真实输出，空历史不回退旧素材。审核按当前配置供应商分别显示，通过/处理中禁用，失败沿原任务确认重试，未知先核对；不在菜单点击时直接提交、不改变原权限/图/DDL/身份。
+
+- 图片/视频画面双击按[ADR-0111](docs/adr/0111-consistent-media-double-click-preview.md)：资源、单份生成、同批堆叠与提交历史均捕获事件打开实际素材原文件模态，阻止原生画布双击缩放；标题仍改名、播放/进度控件独立，显式定位保持，不改图/DDL/媒体/任务。
+
+- 跨画布素材按[ADR-0110](docs/adr/0110-cross-canvas-independent-media-import.md)：向上上传菜单、目录多选和底部路径徽章；按具体assetId/hash复制新节点/素材/对象，统一uploaded媒体，无生成输入/源连线/任务。仅当前供应商资源域且同hash的active Seedance记录独立继承本地身份，官方assetId/groupId保留，不重新送审。原requestId冻结清单/存储/落点可恢复，一次图事务完成；源与目标owner及手动接管守卫保持，不改图/DDL或同画布剪贴板。
+
+- 消息协同胶囊按[ADR-0109](docs/adr/0109-inline-agent-dispatch-capsules.md)：仅子级角色名、原正面工作视频循环和状态图标，无点击入口；按原tool/call锚点即时插入，结果/SSE/历史恢复不移到头尾。工作用Thinking Orbs weaving（libraries Agent planning），完整父回执才完成对号，部分并行/失败/中断/未知不改成功；共享已准备资源与原倍速，离屏/后台/减少动态暂停，不改浮动Agent空间/图/DDL/历史身份。
+
 - 先选模型的创作与模型族提示词按[ADR-0108](docs/adr/0108-model-first-planning-and-family-prompt-skills.md)：正式shots前确认视频模型，assets生图规格前确认图片模型；独立故事/外观概念可先做。能力动态读取当前已配置型号与同源校验，不维护Markdown数值表；宿主按所选族自动加载提示词Skill并绑定真实批次，换型/能力变化阻止过期保存与交接。叙事镜头与生成片段分开，同场连续且必要参考并集合法优先一次生成，必须拆分说明原因，不强制上限；新增型号沿正常接入，新族同步方法/权限/反例和来源，图/DDL/历史身份不迁移。
 
 - 失败任务诊断按[ADR-0107](docs/adr/0107-scoped-task-diagnosis-and-fresh-conversation.md)：“询问 Agent”仅failed/save_failed，列表与详情共用全新无限画布会话流程，旧预设/草稿保持。主级只读工具按最新真实用户精确taskId及宿主可访问任务授权，不接管画布、不读凭据/提示词/媒体、不自动重试；三类结论有证据，插件问题反馈地址由宿主固定。
@@ -8,7 +18,7 @@
 
 - Agent 空间同角色展示按[ADR-0103](docs/adr/0103-agent-space-one-figure-per-role.md)：展开办公室和缩小站台均每角色一个形象，无论多少真实并行实例；任一本轮成员实际工作就保持工作，部分结束不重启工作循环，不同角色分别保留。原日志和逐实例画布光标不合并，交接按真实成员映射到稳定角色形象，不重播历史，不改任务/图/DDL。
 
-文档类型：操作指南；负责人：项目维护者 / 开发执行者；最近核对：2026-11-12。
+文档类型：操作指南；负责人：项目维护者 / 开发执行者；最近核对：2026-11-16。
 
 本文件供后续开发执行者进入仓库时读取。完整规则以 [ADR-0021](docs/adr/0021-local-update-and-package-retention.md) 为准，具体操作见[运行指南](docs/operations.md)。每轮修改完成时核对；目标环境、检查或保留规则变化时同步更新。
 

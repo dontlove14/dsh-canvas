@@ -1,9 +1,10 @@
 import { createContext, useContext, useSyncExternalStore } from 'react'
 import type { Asset } from '../shared/contracts'
-import { REVIEW_BUSY, type PublicReview, type ReviewSettings } from '../shared/seedanceReview'
+import { REVIEW_BUSY, REVIEW_PROVIDERS, type PublicReview, type ReviewSettings, type ReviewProvider } from '../shared/seedanceReview'
 import { CanvasApi } from './api'
 
 const EMPTY: readonly PublicReview[] = []
+const NO_PROVIDERS: readonly ReviewProvider[] = []
 /** One local read per active canvas; only the changed asset's subscribers are notified. */
 export class CanvasReviewState {
   private values = new Map<string, readonly PublicReview[]>()
@@ -13,17 +14,20 @@ export class CanvasReviewState {
   private epoch = 0
   private active = false
   private configured = false
+  private providers: readonly ReviewProvider[] = NO_PROVIDERS
   private configurationListeners = new Set<() => void>()
   constructor(readonly api: CanvasApi, readonly canvas: string) {}
   availability = (): boolean => this.configured
+  configuredProviders = (): readonly ReviewProvider[] => this.providers
   subscribeAvailability = (notify: () => void): (() => void) => {
     this.configurationListeners.add(notify)
     return () => { this.configurationListeners.delete(notify) }
   }
   updateSettings(settings: ReviewSettings): void {
-    const configured = settings.profiles.some((profile) => profile.configured)
-    if (configured === this.configured) return
-    this.configured = configured
+    const providers = REVIEW_PROVIDERS.filter((provider) => settings.profiles.some((profile) => profile.provider === provider.id && profile.configured)).map((provider) => provider.id)
+    if (providers.join() === this.providers.join()) return
+    this.providers = providers.length ? providers : NO_PROVIDERS
+    this.configured = providers.length > 0
     for (const notify of this.configurationListeners) notify()
   }
   snapshot = (id: string): readonly PublicReview[] => this.values.get(id) ?? EMPTY
@@ -81,7 +85,7 @@ export class CanvasReviewState {
     }
   }
 }
-export interface ReviewEnvironment { state: CanvasReviewState; open: (asset: Asset) => void }
+export interface ReviewEnvironment { state: CanvasReviewState; open: (asset: Asset, provider?: ReviewProvider) => void }
 export const ReviewContext = createContext<ReviewEnvironment | null>(null)
 export function useReviewAvailability(): boolean {
   const context = useContext(ReviewContext)
@@ -90,6 +94,11 @@ export function useReviewAvailability(): boolean {
     context?.state.availability ?? (() => false),
     () => false,
   )
+}
+export function useReviewProviders(): readonly ReviewProvider[] {
+  const context = useContext(ReviewContext)
+  return useSyncExternalStore(context?.state.subscribeAvailability ?? (() => () => {}),
+    context?.state.configuredProviders ?? (() => NO_PROVIDERS), () => NO_PROVIDERS)
 }
 export function useAssetReviews(assetId?: string): readonly PublicReview[] {
   const context = useContext(ReviewContext)

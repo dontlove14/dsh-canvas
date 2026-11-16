@@ -4,7 +4,8 @@ import type { CanvasPoint, NodeCreationEnvironment } from './nodeCreation'
 import { copyCanvasNodes, pasteCanvasNodes, readCanvasNodes, type NodeClipboardPacket } from './nodeClipboard'
 import { copyText } from './clipboard'
 
-interface CopyMenu { screen: CanvasPoint; ids: string[] }
+export interface NodeMenuTarget { nodeId: string; assetId?: string }
+interface CopyMenu { screen: CanvasPoint; ids: string[]; target?: NodeMenuTarget }
 interface PasteAnchor { position: CanvasPoint; centered: boolean }
 const TEXT_TARGET = 'input,textarea,select,[contenteditable],[role="textbox"],[data-dc-text-selectable="true"]'
 
@@ -56,10 +57,10 @@ export function useCanvasNodeClipboard(options: {
       : { position: current.screenToFlowPosition({ x: (rect?.left ?? 0) + (rect?.width ?? 0) / 2,
         y: (rect?.top ?? 0) + (rect?.height ?? 0) / 2 }), centered: true }
   }
-  const showCopy = useCallback((screen: CanvasPoint, ids: string[]) => {
+  const showCopy = useCallback((screen: CanvasPoint, ids: string[], target?: NodeMenuTarget) => {
     if (!live.current.enabled || !ids.length || rightGesture.current?.moved) return
     close(); live.current.closeCreation()
-    const value = { screen, ids: [...ids] }
+    const value = { screen, ids: [...ids], target }
     pending.current = value; setMenu(value); live.current.select(value.ids)
   }, [close])
   const copy = useCallback(async () => {

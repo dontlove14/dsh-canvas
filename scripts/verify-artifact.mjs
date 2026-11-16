@@ -163,7 +163,7 @@ if (process.argv[2] === 'record') {
     const { id } = await configuredCreate.json()
     const graph = await routes.get('/api/canvas/v2/graph').fetch(new Request(`http://localhost/api/canvas/v2/graph?canvas=${id}`))
     assert.equal(graph.status, 200); assert.equal((await graph.json()).graphRevision, 0)
-    assert.equal(routes.size, 46)
+    assert.equal(routes.size, 47)
     const spaceRoute = routes.get('/api/canvas/v2/agent-space-assets')
     const spaceResponse = await spaceRoute.fetch(new Request('http://localhost/api/canvas/v2/agent-space-assets'))
     assert.equal(spaceResponse.status, 200)

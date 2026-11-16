@@ -4,9 +4,13 @@ import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { CollaborationClient } from '../src/client/collaboration'
 import { CollaborationPanel, DispatchCard } from '../src/client/collaborationView'
+import { dispatchState } from '../src/client/DispatchCapsule'
+import type { AgentSpaceResources } from '../src/client/agentSpaceResources'
+import { readFileSync } from 'node:fs'
 import type { CollaborationTask } from '../src/shared/collaboration'
 
-afterEach(() => { vi.unstubAllGlobals(); document.body.replaceChildren() })
+vi.mock('thinking-orbs', () => ({ ThinkingOrb: (props: any) => <span data-orb={props.state} data-paused={String(props.paused)} /> }))
+afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); document.body.replaceChildren() })
 function task(id = 'task'): CollaborationTask {
   return { id, rootId: 'session', projectId: 'project', childId: 'child', parentCallId: 'call', role: 'story', title: '分集任务', task: '授权章节任务',
     createdAt: 1, updatedAt: 1, revision: 1, state: 'running', main: 'pending', sourceRefs: [], inputRefs: [], nodeIds: [],
@@ -85,21 +89,57 @@ it('retains active metadata outside the newest history page and shares subscript
   first(); expect(Stream.all[0].close).not.toHaveBeenCalled()
   second(); client.close()
 })
-it('keeps dispatch details available outside the action-only card and closes them without stopping the feed', async () => {
+it('renders a noninteractive role capsule, loops the delivered working clip and updates in place', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
-  const fetcher = vi.fn(async (input: any) => Response.json(String(input).includes('detail') ?
-    { task: task(), events: [], next: null } : page()))
+  const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
+  const pause = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
+  const fetcher = vi.fn(async () => Response.json(page()))
   const client = setup(fetcher), root = createRoot(document.body.appendChild(document.createElement('div')))
+  const resources = {
+    manifest: JSON.parse(readFileSync('src/client/assets/agent_team/motions/manifest.json', 'utf8')),
+    subscribe: () => () => {}, getSnapshot: () => ({ status: 'ready', percent: 100 }), url: (file: string) => `blob:approved/${file}`,
+  } as unknown as AgentSpaceResources
+  const node = { data: { id: 'task', callId: 'call', role: 'story', title: '分集', phase: 'running' } } as any
   try {
-    await act(async () => root.render(<DispatchCard client={client} sessionId="session"
-      node={{ data: { id: 'task', role: 'story', title: '分集', phase: 'running' } } as any} />))
+    await act(async () => root.render(<DispatchCard client={client} sessionId="session" node={node} resources={resources} />))
     expect(fetcher.mock.calls.filter(([url]) => String(url).includes('detail'))).toHaveLength(0)
-    await act(async () => (document.querySelector('.dc-dispatch-card button') as HTMLElement).click())
-    await act(async () => { await new Promise((r) => setTimeout(r, 250)) })
-    expect(fetcher.mock.calls.filter(([url]) => String(url).includes('detail'))).toHaveLength(1)
-    expect(document.querySelector('.dc-collaboration-detail')).not.toBeNull()
-    await act(async () => (document.querySelector('.dc-dispatch-card button') as HTMLElement).click())
+    const capsule = document.querySelector('.dc-dispatch-capsule') as HTMLElement
+    const video = capsule.querySelector('video')!
+    expect(capsule.textContent).toBe('编剧')
+    expect(capsule.querySelector('[data-orb="weaving"]')).not.toBeNull()
+    expect(video.src).toContain('S09-writer-work-front.webm')
+    expect(video.loop && video.muted && video.playsInline).toBe(true)
+    expect(video.playbackRate).toBe(1.8)
+    expect(play).toHaveBeenCalled()
+    expect(capsule.querySelector('button, a, [role="button"], [tabindex="0"]')).toBeNull()
+    await act(async () => capsule.click())
+    expect(client.view('session').expanded).toBe(false)
     expect(document.querySelector('.dc-collaboration-detail')).toBeNull()
+    const plays = play.mock.calls.length
+    await act(async () => Stream.all[0].send(page([{ ...task(), state: 'completed', revision: 2 }], 2)))
+    await act(async () => root.render(<DispatchCard client={client} sessionId="session" resources={resources}
+      node={{ ...node, data: { ...node.data, phase: 'returned' } }} />))
+    expect(document.querySelector('.dc-dispatch-capsule')).toBe(capsule)
+    expect(capsule.dataset.dcDispatch).toBe('completed')
+    expect(capsule.getAttribute('aria-label')).toBe('编剧：已完成')
+    expect(capsule.querySelector('video')).toBe(video)
+    expect(play).toHaveBeenCalledTimes(plays)
+    expect(capsule.querySelector('[data-orb]')).toBeNull()
+    expect(capsule.querySelector('svg circle')?.getAttribute('fill')).toBe('#2d9157')
+    await act(async () => { Object.defineProperty(document, 'hidden', { configurable: true, value: true }); document.dispatchEvent(new Event('visibilitychange')) })
+    expect(pause).toHaveBeenCalled()
+    Object.defineProperty(document, 'hidden', { configurable: true, value: false })
+    expect(fetcher.mock.calls.some(([url]) => String(url).includes('detail'))).toBe(false)
     expect(Stream.all[0].close).not.toHaveBeenCalled()
   } finally { await act(async () => root.unmount()); client.close() }
+})
+it('does not confuse a completed parallel member, blocked result or unknown result with whole-call completion', () => {
+  const dispatch = { id: 'parent', callId: 'call', role: 'executor', title: '', phase: 'running' } as const
+  expect(dispatchState(dispatch, [{ ...task(), state: 'completed' }, task('still-running')])).toBe('running')
+  expect(dispatchState(dispatch, [{ ...task(), state: 'completed' }])).toBe('running')
+  expect(dispatchState({ ...dispatch, id: 'task' }, [{ ...task(), state: 'completed' }])).toBe('completed')
+  expect(dispatchState({ ...dispatch, phase: 'returned' }, [task()])).toBe('completed')
+  expect(dispatchState({ ...dispatch, phase: 'blocked' }, [{ ...task(), state: 'completed' }])).toBe('blocked')
+  expect(dispatchState({ ...dispatch, phase: 'interrupted' }, [])).toBe('interrupted')
+  expect(dispatchState({ ...dispatch, phase: 'unknown' }, [])).toBe('unknown')
 })

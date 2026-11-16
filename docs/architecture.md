@@ -1,5 +1,15 @@
 # 当前架构与执行流程
 
+0.2.158在SelectionNode原工具栏增加批量审核，ReviewBatchSession冻结真实下载清单并以原请求逐项入现有审核队列；确认弹窗按素材订阅状态，Canvas不新增全量审核订阅。原生选中覆盖层只定位展开堆叠用于收起，不猜输出素材。见[ADR-0113](adr/0113-selected-media-batch-review-and-stack-collapse.md)。
+
+0.2.157节点点菜单保留Clipboard原选中集合，独立冻结实际nodeId/assetId；NodeContextMenu共享原媒体回调与每素材审核订阅，配置供应商子集变化独立通知。送审只打开原弹窗并定位供应商，失败重试使用原任务/组/请求恢复链路。无宿主API、图/DDL或Agent权限变化，见[ADR-0112](adr/0112-node-context-actions-and-review-status.md)。
+
+0.2.156按[ADR-0111](adr/0111-consistent-media-double-click-preview.md)统一ResourceNode/ResultMedia的媒体双击：在React捕获阶段阻止原生D3双击消费事件，再调用Canvas原文件模态；覆盖普通资源、单次/同批生成和提交历史，实际素材身份保持。无需改动宿主、图/DDL或全局画布缩放设置。
+
+0.2.155由MediaImports提供只读素材目录和宿主批量复制；原catalog_mutations保存冻结清单与完成回执，Store预留新对象并在单次图事务追加全部媒体节点。同源OSS条件复制，跨源受限临时文件流式校验；ReviewStore只继承同hash/当前域的active记录，生成pin读取目标独立身份。客户端沿现有菜单/Modal/签名封面，跨画布选择不切主画布；无图/DDL或Agent权限变化。详见[ADR-0110](adr/0110-cross-canvas-independent-media-import.md)。
+
+0.2.154的消息胶囊仍由canvas-dispatch原生Definition按tool/call即时发布，调用锚点和原生location在结果更新及历史重建时保持。DispatchCapsule按原父调用结果与同root/parentCallId的公开子任务展示状态，独立头像视频复用AgentSpaceResources已核验Blob；没有点击执行、上游改动或持久格式迁移。详见[ADR-0109](adr/0109-inline-agent-dispatch-capsules.md)。
+
 0.2.143按[ADR-0103](adr/0103-agent-space-one-figure-per-role.md)在spaceActors中按root与角色汇总临时childIds，办公室和站台共用稳定展示身份；任一真实成员工作即保持工作。AgentSpaceMotions仍按原taskId / childId观察公开交接，将动作映射到该角色人物。宿主日志、调度与每实例画布光标保持，展示身份不作为原生会话ID，成员变动不重建同动作视频。
 
 0.2.142按[ADR-0102](adr/0102-independent-create-default-dispatch-and-small-cursors.md)让canvas_execute在原幂等门内自动派发独立create，serial与混合/依赖保留顺序，原序回执汇总；没有额外组模型名额或虚假工作者。沿[ADR-0101](adr/0101-parallel-canvas-executors-and-observed-cursors.md)，executionScheduler共用预算和资源冲突，coordinator核验指纹，Store短事务与epoch保持。presentation事件和共用CanvasWorkspace的只读ViewportPortal保持，用户箭头改为13×15屏幕盒及四实例四色。无新依赖、持久格式或上游变更。
@@ -12,7 +22,7 @@ Agent 空间命名与对接边界见[ADR-0093](adr/0093-agent-space-name-and-int
 
 0.2.116新增[Agent 空间的只读日志](adr/0087-visible-agent-collaboration-journal.md)：delegation在spawn前记录批次与预留childId，原生session/event记录公开步骤，creative提供成果快照索引，ledger持久后提供实际回执。0.2.124按[ADR-0092](adr/0092-floating-agent-collaboration-network.md)将Agent 空间改为原生输入框上方悬浮容器，0.2.125按用户截图改为右侧，0.2.126继续靠近聊天边缘；缩小用指定Voice Ring，展开按实际root/childId圆点和曲线显示，不注册协作页签。临时activity/activeTasks仅来自公开日志投影，原v1 sidecar、CanvasGraph与DDL不变；同root共享一个GET/SSE，慢读者至多排队一个最新快照，详情按需读取。查看/重连/定位不触发执行。
 
-文档类型：解释；负责人：项目维护者；最近核对：2026-11-10。每次模块 / SDK / 存储边界变化时复核。
+文档类型：解释；负责人：项目维护者；最近核对：2026-11-16。每次模块 / SDK / 存储边界变化时复核。
 
 当前是单个 Harness 插件中的模块化实现。决定和取舍见 [ADR](adr/index.md)，精确接口见[数据参考](data-api.md)。
 

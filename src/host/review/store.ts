@@ -218,6 +218,41 @@ export class ReviewStore {
     }
     return { items, revision, busy }
   }
+  /** Freeze only completed approvals in the currently configured resource domains. */
+  async copyApprovals(canvasId: string, assetId: string, sha256: string): Promise<ReviewJob[]> {
+    const result: ReviewJob[] = []
+    for (const { id } of REVIEW_PROVIDERS) {
+      const profile = await this.profile(id)
+      if (!profile) continue
+      const rows = await this.db.all("SELECT payload FROM review_jobs WHERE canvas_id=? AND asset_id=? AND provider=? AND scope=? AND file_hash=? AND status='active' ORDER BY updated_at DESC",
+        [canvasId, assetId, id, profile.scope, sha256])
+      // Preserve each approved group type, with independent local identities.
+      const seen = new Set<string>()
+      for (const row of rows) {
+        const job: ReviewJob = JSON.parse(row.payload)
+        if (!job.providerAssetId || !job.groupId || seen.has(job.groupType)) continue
+        seen.add(job.groupType)
+        result.push({ ...job, id: randomUUID(), requestId: randomUUID(), profile: structuredClone(profile) })
+      }
+    }
+    return result
+  }
+  async inheritApprovals(jobs: ReviewJob[], canvasId: string, asset: Asset, locator: ObjectLocator): Promise<void> {
+    await this.serial(async () => {
+      for (const frozen of jobs) {
+        const profile = await this.profile(frozen.provider)
+        if (profile?.scope !== frozen.profile.scope || frozen.locator.sha256 !== locator.sha256) continue
+        if (await this.db.get('SELECT id FROM review_jobs WHERE id=?', [frozen.id])) continue
+        const now = Date.now()
+        const job: ReviewJob = { ...frozen, canvasId, assetId: asset.id, asset: structuredClone(asset),
+          locator: structuredClone(locator), profile: structuredClone(profile), profileId: profile.id,
+          name: `review-${frozen.id}`, groupKey: `copy:${frozen.id}`, status: 'active', stage: '审核通过',
+          issued: true, due: 0, polls: 0, errors: 0, errorCode: undefined, errorMessage: undefined,
+          createdAt: now, updatedAt: now }
+        await this.saveJob(job)
+      }
+    })
+  }
   async pin(canvasId: string, requestId: string, requestHash: string, snapshot: TaskSnapshot): Promise<void> {
     await this.serial(async () => {
       const row = await this.db.get('SELECT request_hash,payload FROM generation_review_bindings WHERE request_id=?', [requestId])

@@ -514,15 +514,15 @@ export class SqliteStore {
     const info = await receive(source, stage, limit, expected, signal)
     return this.publish(canvas, metadata, stage, info, signal)
   }
-  async publish(canvas: string, metadata: Omit<Asset, 'bytes' | 'mime'>, stage: string, info: { bytes: number; mime: string; fileHash: string; width?: number; height?: number }, signal?: AbortSignal): Promise<Asset> {
+  async publish(canvas: string, metadata: Omit<Asset, 'bytes' | 'mime'>, stage: string | ObjectLocator, info: { bytes: number; mime: string; fileHash: string; width?: number; height?: number }, signal?: AbortSignal, storageId?: string, titleOverride?: string): Promise<Asset> {
     // SQL reserves identity; cloud I/O must never hold the Store serialization queue.
     const manifest = await this.serial(async () => {
       const previous = await this.db.get('SELECT * FROM canvas_assets WHERE canvas_id=? AND id=?', [canvas, metadata.id])
       if (previous) return previous
       const pinned = metadata.taskId ? await this.db.get('SELECT storage_id FROM storage_targets WHERE task_id=? AND canvas_id=?', [metadata.taskId, canvas]) : null
-      const storage = pinned?.storage_id ?? await this.currentStorageTarget(canvas)
+      const storage = storageId ?? pinned?.storage_id ?? await this.currentStorageTarget(canvas)
       const node = this.state(canvas).graph.nodes.find((n) => n.id === metadata.nodeId)
-      const title = node?.title ?? safeName(metadata.filename.replace(/\.[^.]+$/, ''))
+      const title = node?.title ?? titleOverride ?? safeName(metadata.filename.replace(/\.[^.]+$/, ''))
       const name = `${safeName(title)}__${metadata.id}${extension(info.mime)}`
       const key = await this.actualPath(canvas, storage, name)
       await this.db.batch([sql(`INSERT INTO canvas_assets(canvas_id,id,kind,origin_kind,original_filename,name_source_node_id,name_snapshot,storage_id,file_name,file_name_key,object_key,mime,bytes,file_hash,file_state,width,height,duration,row_version,content_hash,created_at,updated_at,task_id)
@@ -534,7 +534,7 @@ export class SqliteStore {
     const locator: ObjectLocator = { providerId: location.root_id, objectKey: manifest.object_key, bytes: manifest.bytes, mime: manifest.mime, sha256: manifest.file_hash,
       credentialRef: (await this.storageRecord(location.root_id)).credentialRef }
     signal?.throwIfAborted()
-    const receipt = await this.objects.publish(locator, stage)
+    const receipt = typeof stage === 'string' ? await this.objects.publish(locator, stage) : await this.objects.copy(stage, locator)
     signal?.throwIfAborted()
     await this.serial(async () => {
       await this.db.batch([sql("UPDATE canvas_assets SET file_state='ready',etag=?,version_id=?,updated_at=? WHERE canvas_id=? AND id=? AND file_hash=?", [receipt.etag, receipt.versionId ?? null, Date.now(), canvas, metadata.id, info.fileHash], 'run', 1)])

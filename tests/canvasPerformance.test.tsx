@@ -295,8 +295,14 @@ it('keeps upload entry enabled while receiving, adds new files from button and d
     input.dispatchEvent(new Event('change', { bubbles: true }))
   })
   await act(async () => vi.waitFor(() => expect(release.has('first.png')).toBe(true)))
-  const button = [...host.querySelectorAll('button')].find((item) => item.textContent === '上传素材')!
+  const button = host.querySelector<HTMLButtonElement>('button[aria-label="上传素材"]')!
   expect(button.disabled).toBe(false)
+  const chooseFiles = vi.spyOn(input as HTMLInputElement, 'click')
+  await act(async () => button.click())
+  const customUpload = [...host.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((item) => item.textContent === '自定义上传')!
+  await act(async () => customUpload.click())
+  expect(chooseFiles).toHaveBeenCalledOnce()
+  expect(input.getAttribute('accept')).toBe('image/*,video/*,audio/*')
   await act(async () => {
     const area = host.querySelector('.dc-canvas-area')!
     vi.spyOn(area, 'getBoundingClientRect').mockReturnValue({ x: 400, y: 0, left: 400, top: 0, right: 900, bottom: 600, width: 500, height: 600, toJSON: () => ({}) })

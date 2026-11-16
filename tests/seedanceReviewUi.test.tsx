@@ -14,9 +14,11 @@ import { ResourceNode } from '../src/client/ResourceNode'
 import { AudioNode } from '../src/client/AudioNode'
 import { HarnessUiProvider } from '../src/client/ui'
 import { harnessPrimitives } from './support/harnessPrimitives'
-import type { Asset, CanvasNode } from '../src/shared/contracts'
+import { emptyGraph, type Asset, type CanvasNode } from '../src/shared/contracts'
 import type { PublicReview, ReviewSettings, ReviewProvider } from '../src/shared/seedanceReview'
 import type { TaskSummary } from '../src/shared/v2'
+import { NodeContextMenu } from '../src/client/NodeContextMenu'
+import { nodeMenuTarget, nodeMenuState } from '../src/client/nodeMenuTarget'
 
 const roots: Root[] = [], states: CanvasReviewState[] = []
 const noop = () => {}
@@ -72,6 +74,130 @@ function deferred<T>() {
   const promise = new Promise<T>((yes) => { resolve = yes })
   return { promise, resolve }
 }
+
+function menuFixture(kind: 'image' | 'video' | 'audio' = 'image') {
+  const f = fixtures(kind)
+  const node = { ...f.node, kind: `${kind}-asset` as CanvasNode['kind'], assetId: f.assets[0].id }
+  const graph = { ...emptyGraph(), nodes: [node] }
+  const env = { assets: f.assets, tasks: [] as TaskSummary[], models: [], expandedGroups: {} }
+  const actions = { onCopy: vi.fn(), onClose: vi.fn(), onDownload: vi.fn(), onOpen: vi.fn(), onRotate: vi.fn(), onExpand: vi.fn(), onResult: vi.fn() }
+  const view = (native: boolean) => {
+    const content = <ReviewContext.Provider value={f.environment}><NodeContextMenu graph={graph} environment={env}
+      menu={{ screen: { x: 40, y: 50 }, ids: [node.id], target: { nodeId: node.id, assetId: f.assets[0].id } }}
+      bounds={() => new DOMRect(0, 0, 900, 700)} copyIcon={null} copyShortcut="C" {...actions} /></ReviewContext.Provider>
+    return native ? <HarnessUiProvider components={harnessPrimitives}>{content}</HarnessUiProvider> : content
+  }
+  return { ...f, node, graph, env, actions, view }
+}
+
+it.each([true, false])('updates per-provider approval and retry in an open menu (native=%s)', async (native) => {
+  const f = menuFixture()
+  f.state.merge(job(f.assets[0], 'active'))
+  f.state.merge(job(f.assets[0], 'failed', 'byteplus'))
+  const submit = vi.spyOn(f.api, 'submitReview'), retry = vi.spyOn(f.api, 'reviewAction')
+  await mount(f.view(native))
+  expect(button(document, 'Bytedance · 审核已通过').disabled).toBe(true)
+  act(() => button(document, 'Bytedance · 审核已通过').click())
+  expect(f.environment.open).not.toHaveBeenCalled()
+  act(() => button(document, 'BytePlus · 重新送审').click())
+  expect(f.environment.open).toHaveBeenCalledExactlyOnceWith(f.assets[0], 'byteplus')
+  expect(submit).not.toHaveBeenCalled(); expect(retry).not.toHaveBeenCalled()
+  act(() => f.state.merge(job(f.assets[0], 'processing', 'byteplus')))
+  expect(button(document, 'BytePlus · 审核中').disabled).toBe(true)
+  act(() => f.state.merge(job(f.assets[0], 'active', 'byteplus')))
+  expect(button(document, 'BytePlus · 审核已通过').disabled).toBe(true)
+  act(() => f.state.updateSettings({ profiles: [settings().profiles[1]] }))
+  expect(button(document, '审核已通过').disabled).toBe(true)
+  expect(document.querySelector('[role="menu"]')!.textContent).not.toContain('Bytedance')
+})
+
+it.each(['unknown', 'abandoned'] as const)('keeps %s review actionable through confirmation without submitting automatically', async (status) => {
+  const f = menuFixture()
+  f.state.updateSettings({ profiles: [settings().profiles[0]] })
+  f.state.merge(job(f.assets[0], status))
+  await mount(f.view(true))
+  const action = button(document, status === 'unknown' ? '审核待确认' : '重新送审')
+  expect(action.disabled).toBe(false)
+  act(() => action.click())
+  expect(f.environment.open).toHaveBeenCalledExactlyOnceWith(f.assets[0], 'bytedance')
+})
+
+it.each(['image', 'video', 'audio'] as const)('shows applicable %s menu actions and preserves exact original-file targeting', async (kind) => {
+  const f = menuFixture(kind)
+  await mount(f.view(true))
+  act(() => button(document, '下载原文件').click())
+  expect(f.actions.onDownload).toHaveBeenCalledExactlyOnceWith(f.assets[0])
+  if (kind !== 'audio') {
+    act(() => button(document, '放大查看').click())
+    expect(f.actions.onOpen).toHaveBeenCalledExactlyOnceWith(f.assets[0])
+  } else expect(button(document, '放大查看')).toBeUndefined()
+  if (kind === 'image') {
+    act(() => button(document, '顺时针旋转 90°').click())
+    expect(f.actions.onRotate).toHaveBeenCalledExactlyOnceWith(f.node.id, f.assets[0].id)
+  } else expect(button(document, '顺时针旋转 90°')).toBeUndefined()
+  act(() => button(document, 'Bytedance · Seedance 送审').click())
+  expect(f.environment.open).toHaveBeenCalledExactlyOnceWith(f.assets[0], 'bytedance')
+})
+
+it('removes unavailable review choices and stale asset actions while keeping Copy', async () => {
+  const f = menuFixture(), { root } = await mount(f.view(true))
+  act(() => f.state.updateSettings({ profiles: [] }))
+  expect(document.querySelector('[role="menu"]')!.textContent).not.toContain('Seedance')
+  f.node.assetId = null
+  act(() => root.render(f.view(true)))
+  expect(button(document, '下载原文件')).toBeUndefined()
+  act(() => button(document, '复制C').click())
+  expect(f.actions.onCopy).toHaveBeenCalledOnce(); expect(f.actions.onClose).not.toHaveBeenCalled()
+})
+
+it('freezes the clicked batch output across main changes and never offers set-main for history', async () => {
+  const f = menuFixture()
+  f.node.kind = 'image-generation'; f.node.assetId = null
+  const tasks: TaskSummary[] = [{ id: 't1', nodeId: f.node.id, workspaceId: 'w', createdAt: 1, updatedAt: 1,
+    status: 'completed', resultIds: f.assets.map((asset) => asset.id) }]
+  f.env.tasks = tasks; f.env.expandedGroups = { [f.node.id]: true }
+  const cell = document.createElement('div'); cell.dataset.assetId = f.assets[2].id
+  const target = nodeMenuTarget(f.graph, f.env, f.node.id, cell)
+  expect(target.assetId).toBe(f.assets[2].id)
+  f.node.selectedResultId = f.assets[1].id
+  expect(nodeMenuState(f.graph, f.env, target)?.asset?.id).toBe(f.assets[2].id)
+  const render = () => <ReviewContext.Provider value={f.environment}><NodeContextMenu graph={f.graph} environment={f.env}
+    menu={{ screen: { x: 40, y: 50 }, ids: [f.node.id], target }} bounds={() => new DOMRect(0, 0, 900, 700)}
+    copyIcon={null} copyShortcut="C" {...f.actions} /></ReviewContext.Provider>
+  const { root } = await mount(render())
+  act(() => button(document, '设为主图').click())
+  expect(f.actions.onResult).toHaveBeenCalledExactlyOnceWith(f.node.id, f.assets[2].id)
+  expect(button(document, '收起')).toBeTruthy()
+  f.env.tasks = [...tasks, { ...tasks[0], id: 't2', createdAt: 2, resultIds: [] }]
+  act(() => root.render(render()))
+  expect(button(document, '设为主图')).toBeUndefined()
+  expect(nodeMenuTarget(f.graph, f.env, f.node.id, document.createElement('div')).assetId).toBeUndefined()
+  cell.removeAttribute('data-asset-id'); cell.dataset.taskId = 't2'
+  expect(nodeMenuTarget(f.graph, f.env, f.node.id, cell).assetId).toBeUndefined()
+  cell.dataset.taskId = 't1'
+  expect(nodeMenuTarget(f.graph, f.env, f.node.id, cell).assetId).toBe(f.assets[0].id)
+})
+
+it('focuses the failed supplier in the original dialog and retries its exact job and original group', async () => {
+  const f = fixtures(), failed = { ...job(f.assets[0], 'failed', 'byteplus'), groupType: 'LivenessFace' as const, groupId: 'original-person-group' }
+  f.state.merge(failed)
+  const retry = vi.spyOn(f.api, 'reviewAction').mockRejectedValueOnce(new Error('结果未收到'))
+    .mockResolvedValueOnce({ ...failed, status: 'processing' })
+  const submit = vi.spyOn(f.api, 'submitReview'), groups = vi.spyOn(f.api, 'reviewGroups')
+  const { host } = await mount(<ReviewContext.Provider value={f.environment}>
+    <SeedanceReviewDialog asset={f.assets[0]} initialProvider="byteplus" onClose={noop} onSettings={noop} />
+  </ReviewContext.Provider>)
+  expect(host.querySelector<HTMLSelectElement>('[aria-label="预审供应商"]')!.value).toBe('byteplus')
+  expect(host.querySelector('[aria-label="预审素材路径"]')).toBeNull()
+  expect(button(host, '提交预审').disabled).toBe(true)
+  expect(submit).not.toHaveBeenCalled(); expect(retry).not.toHaveBeenCalled(); expect(groups).not.toHaveBeenCalled()
+  await act(async () => button(host, '重新送审').click())
+  await act(async () => button(host, '重新送审').click())
+  expect(retry.mock.calls[0]).toEqual(['w', failed.id, 'retry', expect.any(String)])
+  expect(retry.mock.calls[1]).toEqual(retry.mock.calls[0])
+  expect(f.state.snapshot(f.assets[0].id)[0].groupId).toBe('original-person-group')
+  expect(submit).not.toHaveBeenCalled()
+})
 
 it('adds separate masked settings, previews one field without changing the save draft, and preserves the other supplier', async () => {
   const api = new CanvasApi()

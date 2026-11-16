@@ -4,14 +4,14 @@ import { REVIEW_BUSY, REVIEW_PROVIDERS, type PublicReview, type PublicReviewGrou
 import { ReviewContext, useAssetReviews } from './reviewState'
 import { UiButton, UiHelp, UiModal, UiSelect } from './ui'
 
-const MATERIAL_PATH_HELP = '虚拟素材 · 本画布组：适用于 AI 虚拟人物、动物、场景等素材，自动使用当前画布的素材组。\n已认证真人素材 · 人物组：适用于已完成官方真人认证的人物素材，需选择对应人物的认证组；选择此项不会自动完成认证。'
+export const MATERIAL_PATH_HELP = '虚拟素材 · 本画布组：适用于 AI 虚拟人物、动物、场景等素材，自动使用当前画布的素材组。\n已认证真人素材 · 人物组：适用于已完成官方真人认证的人物素材，需选择对应人物的认证组；选择此项不会自动完成认证。'
 
-export function SeedanceReviewDialog({ asset, onClose, onSettings }: { asset: Asset; onClose: () => void; onSettings: () => void }) {
+export function SeedanceReviewDialog({ asset, initialProvider, onClose, onSettings }: { asset: Asset; initialProvider?: ReviewProvider; onClose: () => void; onSettings: () => void }) {
   const environment = useContext(ReviewContext)!
   const { api, canvas } = environment.state
   const jobs = useAssetReviews(asset.id)
   const [settings, setSettings] = useState<ReviewSettings>()
-  const [chosenProvider, setProvider] = useState<ReviewProvider | ''>('')
+  const [chosenProvider, setProvider] = useState<ReviewProvider | ''>(initialProvider ?? '')
   const [groupType, setGroupType] = useState<ReviewGroupType>('AIGC')
   const [groupId, setGroupId] = useState('')
   const [groups, setGroups] = useState<PublicReviewGroup[]>([])
@@ -25,19 +25,20 @@ export function SeedanceReviewDialog({ asset, onClose, onSettings }: { asset: As
   const isConfigured = (provider: ReviewProvider) => !!settings?.profiles.find((item) => item.provider === provider)?.configured
   const options = REVIEW_PROVIDERS.map((item) => {
     const submitted = jobs.some((job) => job.provider === item.id)
-    const disabledReason = submitted ? '当前素材已送审' : !isConfigured(item.id) ? '当前供应商送审未配置' : undefined
+    const disabledReason = submitted && !initialProvider ? '当前素材已送审' : !isConfigured(item.id) ? '当前供应商送审未配置' : undefined
     return { value: item.id, label: item.label, disabled: !!disabledReason, disabledReason }
   })
-  const provider = options.find((item) => item.value === chosenProvider && !item.disabled)?.value
-    ?? options.find((item) => !item.disabled)?.value ?? ''
+  const provider = initialProvider ? chosenProvider : (options.find((item) => item.value === chosenProvider && !item.disabled)?.value
+    ?? options.find((item) => !item.disabled)?.value ?? '')
   const configured = !!provider && isConfigured(provider)
+  const submitted = jobs.some((job) => job.provider === provider)
   const groupProvider = useRef(provider)
   useEffect(() => {
     const controller = new AbortController()
     live.current = true
     void api.reviewSettings(controller.signal).then((value) => {
       if (controller.signal.aborted) return
-      setSettings(value)
+      setSettings(value); environment.state.updateSettings(value)
     }).catch(() => { if (!controller.signal.aborted) setError('预审配置读取失败，请关闭后重试') })
     void environment.state.refresh()
     return () => { live.current = false; controller.abort(); groupRequest.current?.abort() }
@@ -85,7 +86,7 @@ export function SeedanceReviewDialog({ asset, onClose, onSettings }: { asset: As
       <label>供应商<UiSelect label="预审供应商" value={provider} disabled={busy || !settings} options={options} placeholder="暂无可送审供应商"
         onChange={(value) => { setProvider(value as ReviewProvider); setGroupType('AIGC'); setError('') }} /></label>
       {settings && !settings.profiles.some((item) => item.configured) && <p><UiButton variant="outline" onClick={onSettings}>前往设置</UiButton></p>}
-      {configured && <>
+      {configured && !submitted && <>
           <div className="dc-review-field"><div className="dc-review-field-label"><span>素材路径</span><UiHelp label="查看素材路径说明" description={MATERIAL_PATH_HELP} /></div>
             <UiSelect label="预审素材路径" value={groupType} disabled={busy} options={[
             { value: 'AIGC', label: '虚拟素材 · 本画布组' }, { value: 'LivenessFace', label: '已认证真人素材 · 人物组' },
@@ -100,8 +101,9 @@ export function SeedanceReviewDialog({ asset, onClose, onSettings }: { asset: As
               <a href={REVIEW_PROVIDERS.find((item) => item.id === provider)!.consoleUrl} target="_blank" rel="noreferrer">官方控制台 ↗</a></div>
           </>}
         </>}
-      {jobs.filter((job) => job.status !== 'active').map((job) => <div key={job.id} className={`dc-review-detail ${job.status}`} aria-label={`${REVIEW_PROVIDERS.find((item) => item.id === job.provider)!.label}预审任务`}>
+      {jobs.filter((job) => initialProvider ? job.provider === provider : job.status !== 'active').map((job) => <div key={job.id} className={`dc-review-detail ${job.status}`} aria-label={`${REVIEW_PROVIDERS.find((item) => item.id === job.provider)!.label}预审任务`}>
         <strong>{REVIEW_PROVIDERS.find((item) => item.id === job.provider)!.label}</strong>
+        {job.status === 'active' && <p>审核已通过</p>}
         {job.status === 'failed' && <p role="alert" className="dc-error">{job.errorMessage || job.errorCode || '预审未通过，请重新送审'}</p>}
         {job.status === 'unknown' && <p className="dc-muted">先核对原任务。结束本地等待不会取消云端审核。</p>}
         <div className="dc-review-group-actions">
@@ -116,7 +118,7 @@ export function SeedanceReviewDialog({ asset, onClose, onSettings }: { asset: As
       </div>)}
       {error && <p role="alert" className="dc-error">{error}</p>}
       <div className="dc-form-actions"><UiButton variant="outline" onClick={onClose}>关闭</UiButton>
-        <UiButton variant="primary" disabled={busy || !configured || (groupType === 'LivenessFace' && !groupId)} onClick={() => void run()}>提交预审</UiButton>
+        <UiButton variant="primary" disabled={busy || !configured || submitted || (groupType === 'LivenessFace' && !groupId)} onClick={() => void run()}>提交预审</UiButton>
       </div>
     </section>
   </UiModal>

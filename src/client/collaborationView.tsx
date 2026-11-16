@@ -7,27 +7,42 @@ import { collaborationRole, collaborationStatus, type CollaborationTask, type Co
 import { CollaborationClient, useCollaboration, useCollaborationTask } from './collaboration'
 import { UiButton, UiModal } from './ui'
 import { AgentSpaceLauncher, type AgentSpaceProps } from './AgentSpaceView'
+import { DispatchCapsule } from './DispatchCapsule'
 
-interface Dispatch { id: string; callId: string; role: string; title: string; phase: 'running' | 'returned' | 'failed' }
+export interface Dispatch { id: string; callId: string; role: string; title: string; phase: 'running' | 'returned' | 'failed' | 'blocked' | 'interrupted' | 'unknown' }
 declare module '@deepseek-ai/dsh-client-ui-chat/client' { interface ChatNodeDataMap { 'canvas-dispatch': Dispatch } }
 export const canvasDispatchDefinition: ConversationNodeDefinition<Dispatch | undefined> = {
   kind: 'canvas-dispatch', target: 'chat',
-  match: (event) => event.type === 'tool/call' && ['canvas_specialist', 'canvas_execute'].includes(event.data.name) ?
+  match: (event) => event.type === 'tool/call' && ['canvas_specialist', 'canvas_execute', 'canvas_execute_parallel'].includes(event.data.name) ?
     { id: event.data.callId, role: 'start' } : event.type === 'tool/result' ? { id: event.data.message.toolCallId, role: 'update' } : null,
   start: (_ctx, match) => {
     if (match.event.type !== 'tool/call') return
     try {
       const args = JSON.parse(match.event.data.arguments)
       return { id: typeof args.operationId === 'string' ? args.operationId : '', callId: match.event.data.callId,
-        role: match.event.data.name === 'canvas_execute' ? 'executor' : args.role,
+        role: match.event.data.name.startsWith('canvas_execute') ? 'executor' : args.role,
         title: String(args.note || args.task || '协作任务').slice(0, 180), phase: 'running' }
     } catch { return { id: '', callId: match.event.data.callId, role: '', title: '协作任务', phase: 'running' } }
   },
-  update: (ctx, match) => ctx.state && match.event.type === 'tool/result' ?
-    { ...ctx.state, phase: match.event.data.message.isError ? 'failed' : 'returned' } : ctx.state,
+  update: (ctx, match) => {
+    if (!ctx.state || match.event.type !== 'tool/result') return ctx.state
+    const message = match.event.data.message
+    let phase: Dispatch['phase'] = message.isError ? 'failed' : 'unknown'
+    if (!message.isError) for (const part of message.content) {
+      if (part.type !== 'text') continue
+      try {
+        const result = JSON.parse(part.text)
+        if (result.stopReason === 'interrupted') phase = 'interrupted'
+        else if (result.completed === false) phase = 'blocked'
+        else if (result.completed === true || result.artifactId && result.file) phase = 'returned'
+      } catch {}
+    }
+    return { ...ctx.state, phase }
+  },
   publication: () => 'immediate',
   buildViewNode: (ctx) => !ctx.state || !ctx.start ? null : ({
     key: ctx.key, id: ctx.id, kind: 'canvas-dispatch', target: 'chat', data: ctx.state,
+    // Keep the original call position on result/SSE updates and historical rebuilds.
     anchorSeq: ctx.start.event.seq, location: ctx.start.location, visibility: 'visible', groupTree: 'turn',
   } satisfies ChatConversationViewNode),
 }
@@ -46,19 +61,11 @@ type LauncherProps = Omit<ViewProps, 'sessionId'> & AgentSpaceProps & { useSessi
 export function CollaborationLauncher(props: LauncherProps) {
   return <AgentSpaceLauncher {...props} />
 }
-export function DispatchCard({ node, client, sessionId }: Pick<ChatNodeViewProps<'canvas-dispatch'>, 'node'> & Omit<ViewProps, 'locate'>) {
-  const { task, error } = useCollaborationTask(client, sessionId, node.data.id)
-  const [open, setOpen] = useState(false)
-  useEffect(() => setOpen(false), [sessionId, node.data.id])
-  return <article className="dc-dispatch-card" data-dc-dispatch={task?.state ?? node.data.phase}>
-    <header><span className="dc-collaboration-role">{collaborationRole[task?.role ?? node.data.role] ?? '子 Agent'}</span><span>主 Agent → 子 Agent</span></header>
-    <p>{task?.title ?? node.data.title}</p>
-    {task ? <TaskSummary task={task} /> : <small>{error ?? (node.data.phase === 'running' ? '派发中' : '该批次未记录协作详情，可查看原生工具返回')}</small>}
-    <UiButton variant="primary" className="dc-collaboration-open" aria-expanded={open} onClick={() => {
-      setOpen((value) => !value); client.open(sessionId, node.data.id)
-    }}>{open ? '收起协作过程' : '查看协作过程'}</UiButton>
-    {open && task && <TaskDetail task={task} client={client} sessionId={sessionId} />}
-  </article>
+export function DispatchCard({ node, client, sessionId, resources }: Pick<ChatNodeViewProps<'canvas-dispatch'>, 'node'> &
+  Omit<ViewProps, 'locate'> & Pick<AgentSpaceProps, 'resources'>) {
+  const { task, page } = useCollaborationTask(client, sessionId, node.data.id)
+  const members = page.tasks.filter((entry) => entry.rootId === sessionId && entry.parentCallId === node.data.callId)
+  return <DispatchCapsule dispatch={node.data} tasks={members.length ? members : task ? [task] : []} resources={resources} />
 }
 function TaskDetail({ task, client, sessionId, locate }: { task: CollaborationTask } & ViewProps) {
   const [detail, setDetail] = useState<CollaborationDetail>()

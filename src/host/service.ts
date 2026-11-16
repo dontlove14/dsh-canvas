@@ -30,12 +30,15 @@ import { HashSchema } from '../shared/v2'
 import type { CanvasAgentCoordinator } from './agent/coordinator'
 import { AgentControlCommandSchema } from '../shared/agent'
 import { PresenceSchema, ViewReportSchema, PresentationAckSchema } from '../shared/presentation'
+import { MediaImportSchema } from '../shared/mediaImports'
+import { MediaImports } from './media/imports'
 
 export interface CanvasConfig {
   dataDir: string; maxConcurrentTasks: number; pollIntervalMs: number; requestTimeoutMs: number; imageRequestTimeoutMs?: number
   maxMediaBytes: number; maxReferenceBytes: number; maxConcurrentAgents?: number
 }
 export const routeDefinitions = [
+  { suffix: 'import-media', methods: ['GET', 'POST'] as const, requestBody: 'buffered' as const },
   { suffix: 'agent-collaboration', methods: ['GET'] as const, requestBody: 'buffered' as const },
   { suffix: 'agent-collaboration-detail', methods: ['GET'] as const, requestBody: 'buffered' as const },
   { suffix: 'agent-collaboration-artifact', methods: ['GET'] as const, requestBody: 'buffered' as const },
@@ -95,11 +98,13 @@ export class CanvasService {
   readonly derived: DerivedAssets
   readonly reviews: ReviewStore
   readonly reviewRuntime: ReviewRuntime
+  readonly mediaImports: MediaImports
   private closing = false
   constructor(readonly config: CanvasConfig, vault?: CredentialVault, factory?: StorageFactory, reviewTransport?: ReviewTransport) {
     this.store = new Store(config.dataDir, vault, factory)
     this.reviews = new ReviewStore(this.store, reviewTransport ?? new OfficialReviewTransport(config.requestTimeoutMs))
     this.reviewRuntime = new ReviewRuntime(this.reviews)
+    this.mediaImports = new MediaImports(this.store, this.reviews, config.maxMediaBytes)
     this.runtime = new CanvasRuntime(this.store, config, (id, snapshot) => this.reviews.referenceUris(id, snapshot))
     this.previews = new PreviewCache(config.dataDir)
     this.waveforms = new WaveformCache(config.dataDir)
@@ -478,6 +483,11 @@ export class CanvasService {
         }
         if (request.method === 'POST') return json(await this.mutateGraph(id, MutationSchema.parse(await request.json())))
       }
+      if (suffix === 'import-media') {
+        const id = await requireCanvas()
+        if (request.method === 'GET') return json(await this.mediaImports.browse(id))
+        if (request.method === 'POST') return json(await this.mediaImports.copy(id, MediaImportSchema.parse(await request.json())))
+      }
       if (['generate', 'mock-generate', 'tts-generate'].includes(suffix) && request.method === 'POST') {
         const body = z.object({ nodeId: IdSchema, revision: z.number().int().nonnegative(), requestId: IdSchema }).strict().parse(await request.json())
         const task = await this.generate(await requireCanvas(), body.nodeId, body.revision, body.requestId, suffix === 'mock-generate', suffix === 'tts-generate')
@@ -582,6 +592,7 @@ export class CanvasService {
   async close(): Promise<void> {
     if (this.closing) return
     this.closing = true
+    await this.mediaImports.drain()
     await Promise.all([this.derived.close(), this.previews.close(), this.waveforms.close(), this.runtime.close(), this.reviewRuntime.close()])
     await this.reviews.close()
     await this.store.close()

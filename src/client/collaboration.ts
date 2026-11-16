@@ -117,5 +117,5 @@ export function useCollaborationTask(client: CollaborationClient, sessionId: str
     void client.ensureTask(sessionId, id, abort.signal).catch(() => {})
     return () => abort.abort()
   }, [client, sessionId, id, page.revision])
-  return { task, error: page.error }
+  return { task, error: page.error, page }
 }

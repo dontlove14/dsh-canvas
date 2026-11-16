@@ -135,7 +135,7 @@ describe('strict native canvas marquee selection', () => {
     event('pointerdown', 10, 10); event('pointermove', 30, 30); event('pointerup', 30, 30)
     expect(ids()).toEqual([])
   })
-  it('removes single-node UI during marquee, shows only group download on release, and restores single-node UI', async () => {
+  it('removes single-node UI during marquee, shows group download/review on release, and restores single-node UI', async () => {
     const { container, store, event } = await setup()
     act(() => store.getState().addSelectedNodes(['node-0']))
     expect(container.querySelector('[aria-label="图片操作"]')).toBeTruthy()
@@ -147,7 +147,8 @@ describe('strict native canvas marquee selection', () => {
     expect(container.querySelector('[role="toolbar"]')).toBeNull()
     event('pointerup', 1200, 300)
     expect(container.querySelector('[aria-label="框选操作"]')).toBeTruthy()
-    expect(container.querySelector('[aria-label="框选操作"]')?.querySelectorAll('button')).toHaveLength(1)
+    expect([...container.querySelectorAll('[aria-label="框选操作"] button')].map((button) => button.getAttribute('aria-label')))
+      .toEqual(['下载选中素材', 'Seedance 送审选中素材'])
     expect(container.querySelector('.dc-selection-handle')).toBeTruthy()
     const group = store.getState().nodes.find((node) => node.type === 'selection')!
     expect(group.position.y).toBeLessThan(90 - 40)

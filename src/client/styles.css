@@ -261,6 +261,11 @@
 .dc-review-group-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
 .dc-review-panel .dc-form-actions{flex-wrap:wrap}
 .dc-review-panel a{color:var(--dc-accent)}
+.dc-batch-review-list{list-style:none;margin:14px 0;padding:0;max-height:280px;overflow:auto;overscroll-behavior:contain}
+.dc-batch-review-row{display:flex;align-items:center;gap:8px;padding:9px 0;border-bottom:1px solid var(--dc-border);flex-wrap:wrap}
+.dc-batch-review-row>span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dc-batch-review-row>small{width:100%;padding-left:26px;color:var(--dc-muted);overflow-wrap:anywhere}
+.dc-batch-review-row.error>small{color:var(--dc-danger)}
 @media(max-width:640px){.dc-review-settings-grid{grid-template-columns:minmax(0,1fr)}}
 .dc-snapshot-heading,.dc-snapshot-model{display:flex;align-items:center;justify-content:space-between;gap:12px}
 .dc-snapshot-heading{margin-bottom:12px}

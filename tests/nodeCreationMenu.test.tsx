@@ -8,11 +8,12 @@ import { CanvasWorkspace } from '../src/client/Canvas'
 import { CanvasApi } from '../src/client/api'
 import { HarnessUiProvider, pointMenuPosition } from '../src/client/ui'
 import { blankCanvasPoint } from '../src/client/useNodeCreationMenu'
-import { emptyGraph, capabilitiesFor, defaultParams, type Asset, type CanvasNode, type PublicModel } from '../src/shared/contracts'
+import { emptyGraph, capabilitiesFor, defaultParams, defaultTtsParams, type Asset, type CanvasNode, type PublicModel } from '../src/shared/contracts'
 import { BUILTIN_MODELS } from '../src/shared/modelCatalog'
 import type { CanvasSnapshot } from '../src/shared/v2'
 import { harnessPrimitives } from './support/harnessPrimitives'
 import { copyCanvasNodes } from '../src/client/nodeClipboard'
+import type { PublicReview, ReviewSettings } from '../src/shared/seedanceReview'
 
 vi.mock('../src/client/useGpu', () => ({ useGpuCapability: () => ({ enabled: false, reason: 'test' }) }))
 let root: Root | undefined
@@ -24,7 +25,8 @@ afterEach(async () => {
 const menu = () => document.querySelector<HTMLElement>('.dc-node-creation-menu')
 const item = (text: string) => [...menu()!.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent === text)!
 
-async function fixture(native = true, mime = 'image/png', sourceCount = 1, customize?: (snapshot: CanvasSnapshot) => PublicModel[]) {
+async function fixture(native = true, mime = 'image/png', sourceCount = 1, customize?: (snapshot: CanvasSnapshot) => PublicModel[],
+  review?: { settings: ReviewSettings; jobs: PublicReview[] }) {
   vi.useFakeTimers(); vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true); vi.stubGlobal('crypto', webcrypto)
   vi.stubGlobal('ResizeObserver', class { observe() {}; unobserve() {}; disconnect() {} })
   vi.stubGlobal('IntersectionObserver', class { observe() {}; disconnect() {} })
@@ -35,6 +37,7 @@ async function fixture(native = true, mime = 'image/png', sourceCount = 1, custo
     return this.classList.contains('react-flow__handle') ? new DOMRect(310, 85, 10, 10) : new DOMRect(0, 0, 1000, 700)
   })
   vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
+  Object.assign(HTMLDialogElement.prototype, { showModal() {}, close() {} })
   const source: CanvasNode = { id: crypto.randomUUID(), kind: 'image-asset', title: '来源', position: { x: 0, y: 0 },
     assetId: crypto.randomUUID(), modelId: null, params: null, prompt: '', selectedResultId: null }
   const asset: Asset = { id: source.assetId!, nodeId: source.id, kind: 'image', mime, filename: '来源.png', bytes: 1, createdAt: 1 }
@@ -49,7 +52,8 @@ async function fixture(native = true, mime = 'image/png', sourceCount = 1, custo
   const api = new CanvasApi()
   vi.spyOn(api, 'state').mockImplementation(async () => structuredClone(snapshot))
   vi.spyOn(api, 'models').mockResolvedValue(models); vi.spyOn(api, 'ttsSettings').mockResolvedValue({ has_api_key: false } as any)
-  vi.spyOn(api, 'reviewSettings').mockResolvedValue({ profiles: [] })
+  vi.spyOn(api, 'reviewSettings').mockResolvedValue(review?.settings ?? { profiles: [] })
+  if (review) vi.spyOn(api, 'reviews').mockResolvedValue({ items: review.jobs, busy: false, revision: 1 })
   vi.spyOn(api, 'mediaUrls').mockResolvedValue({ items: [] })
   const generate = vi.spyOn(api, 'generate'), ttsGenerate = vi.spyOn(api, 'ttsGenerate')
   const save = vi.spyOn(api, 'save').mockImplementation(async (_workspace, mutation) => {
@@ -237,7 +241,7 @@ it.each(['body', 'handle'])('connects a real group output to a target %s once, p
   expect(group).toMatchObject({ selected: false, selectable: false, draggable: false, deletable: false })
   const toolbar = document.querySelector<HTMLElement>('[aria-label="框选操作"]')!
   expect(toolbar.classList.contains('dc-canvas-text-scope')).toBe(true)
-  expect([...toolbar.querySelectorAll('button')].map((button) => button.textContent)).toEqual(['下载'])
+  expect([...toolbar.querySelectorAll('button')].map((button) => button.textContent)).toEqual(['下载', 'Seedance 送审'])
   const downloaded: string[] = []
   vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function () { downloaded.push(this.download) })
   await act(async () => toolbar.querySelector<HTMLButtonElement>('button')!.click())
@@ -371,6 +375,192 @@ it.each(['node', 'padding'])('copies the existing selected batch from group %s r
   await f.clickItem(actionItem('复制'))
   expect(JSON.parse(writeText.mock.calls[0][0] as unknown as string).nodes).toHaveLength(2)
   expect(f.save).not.toHaveBeenCalled()
+})
+it.each([true, false])('runs original download, preview and rotation through a real node context menu (native=%s)', async (native) => {
+  const f = await fixture(native)
+  const download = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+  const node = f.host.querySelector<HTMLElement>('.react-flow__node')!
+  await f.mouse(node, 'contextmenu', 100, 100, 2)
+  expect(actionItem('下载原文件')).toBeTruthy()
+  await f.clickItem(actionItem('下载原文件'))
+  expect(download).toHaveBeenCalledOnce(); expect(menu()).toBeNull()
+  expect((download.mock.instances[0] as HTMLAnchorElement).download).toBe(f.asset.filename)
+  expect((download.mock.instances[0] as HTMLAnchorElement).href).toContain(f.asset.id)
+  await f.mouse(node, 'contextmenu', 100, 100, 2)
+  await f.clickItem(actionItem('顺时针旋转 90°'))
+  expect(f.flow().getNodes().find((item) => item.id === f.source.id)!.data.rotation).toBe(90)
+  await f.mouse(node, 'contextmenu', 100, 100, 2)
+  await f.clickItem(actionItem('放大查看'))
+  expect(document.querySelector('.dc-native-media-modal,.dc-media-modal')).toBeTruthy()
+  expect(f.save).not.toHaveBeenCalled(); expect(f.generate).not.toHaveBeenCalled()
+})
+it('downloads the selected group from padding without copying or modifying its nodes', async () => {
+  const f = await fixture(true, 'image/png', 2); await selectSources(f)
+  const download = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+  await f.right(10, 10)
+  await f.clickItem(actionItem('下载所选素材'))
+  expect(download).toHaveBeenCalledTimes(2); expect(menu()).toBeNull()
+  expect(f.save).not.toHaveBeenCalled(); expect(f.flow().getNodes().filter((node) => node.type === 'media')).toHaveLength(2)
+})
+it('targets the actual expanded batch cell through real node events and keeps the original buttons', async () => {
+  let secondary!: Asset
+  const f = await fixture(true, 'image/png', 1, (snapshot) => {
+    const node = snapshot.graph.nodes[0]
+    node.kind = 'image-generation'; node.assetId = null
+    secondary = { ...snapshot.assets[0], id: crypto.randomUUID(), filename: '另一个结果.png' }
+    snapshot.assets.push(secondary)
+    snapshot.tasks = [{ id: crypto.randomUUID(), nodeId: node.id, workspaceId: 'w', status: 'completed',
+      resultIds: snapshot.assets.map((asset) => asset.id), createdAt: 1, updatedAt: 1 }]
+    return []
+  })
+  const download = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+  const node = f.host.querySelector<HTMLElement>('.react-flow__node')!
+  await f.mouse(node, 'contextmenu', 100, 100, 2)
+  await f.clickItem(actionItem('展开生成结果'))
+  const cell = f.host.querySelector<HTMLElement>(`[data-asset-id="${secondary.id}"]`)!
+  expect(cell.querySelector('button')?.textContent).toContain('下载')
+  await f.mouse(cell, 'contextmenu', 450, 100, 2)
+  await f.clickItem(actionItem('下载原文件'))
+  expect((download.mock.instances[0] as HTMLAnchorElement).href).toContain(secondary.id)
+  await f.mouse(cell, 'contextmenu', 450, 100, 2)
+  await f.clickItem(actionItem('设为主图'))
+  expect(f.flow().getNodes().find((item) => item.id === f.source.id)!.data.node.selectedResultId).toBe(secondary.id)
+  expect(f.generate).not.toHaveBeenCalled()
+})
+it.each(['image', 'video', 'audio'] as const)('collapses an expanded %s stack from every cell body/title/control including empty history', async (kind) => {
+  const f = await fixture(true, 'image/png', 1, (snapshot) => {
+    const node = snapshot.graph.nodes[0]
+    node.kind = kind === 'audio' ? 'tts-generation' : `${kind}-generation`; node.assetId = null
+    if (kind === 'audio') node.params = defaultTtsParams()
+    snapshot.assets[0].kind = kind; snapshot.assets[0].mime = `${kind}/test`
+    snapshot.tasks = [
+      { id: 'old', nodeId: node.id, workspaceId: 'w', status: 'completed', resultIds: [snapshot.assets[0].id], createdAt: 1, updatedAt: 1 },
+      { id: 'empty', nodeId: node.id, workspaceId: 'w', status: 'failed', resultIds: [], createdAt: 2, updatedAt: 2 },
+    ]
+    return []
+  })
+  for (const [taskId, surface] of [['old', 'body'], ['old', 'control'], ['old', 'title'], ['empty', 'body']] as const) {
+    const node = f.host.querySelector<HTMLElement>('.react-flow__node-media')!
+    await f.mouse(node, 'contextmenu', 100, 100, 2)
+    await f.clickItem(actionItem('展开提交记录'))
+    const cell = f.host.querySelector<HTMLElement>(`[data-task-id="${taskId}"]`)!
+    expect(cell).toBeTruthy()
+    const target = surface === 'control' ? cell.querySelector('button')! : surface === 'title' ? cell.querySelector('.dc-history-review-label') ?? cell : cell
+    await f.mouse(target, 'contextmenu', 100, 100, 2)
+    expect(actionItem('收起')).toBeTruthy()
+    await f.clickItem(actionItem('收起'))
+    expect(f.flow().getNodes().find((n) => n.id === f.source.id)!.data.expanded).toBe(false)
+    expect(f.host.querySelector('.dc-history-node.expanded')).toBeNull()
+  }
+  expect(f.save).not.toHaveBeenCalled(); expect(f.generate).not.toHaveBeenCalled(); expect(f.ttsGenerate).not.toHaveBeenCalled()
+})
+it('collapses a selected expanded stack through the native selection overlay without guessing a covered asset', async () => {
+  const f = await fixture(true, 'image/png', 2, (snapshot) => {
+    const node = snapshot.graph.nodes[0]; node.kind = 'image-generation'; node.assetId = null
+    const another = { ...snapshot.assets[0], id: crypto.randomUUID() }; snapshot.assets.push(another)
+    snapshot.tasks = [{ id: 'batch', nodeId: node.id, workspaceId: 'w', status: 'completed',
+      resultIds: [snapshot.assets[0].id, another.id], createdAt: 1, updatedAt: 1 }]
+    return []
+  })
+  const node = f.host.querySelector<HTMLElement>('.react-flow__node-media')!
+  await f.mouse(node, 'contextmenu', 100, 100, 2)
+  await f.clickItem(actionItem('展开生成结果'))
+  await selectSources(f)
+  await act(async () => f.store().setState({ nodesSelectionActive: true }))
+  const overlay = f.host.querySelector<HTMLElement>('.react-flow__nodesselection-rect')!
+  expect(overlay).toBeTruthy()
+  await f.mouse(overlay, 'contextmenu', 100, 100, 2)
+  expect(actionItem('下载原文件')).toBeUndefined()
+  await f.clickItem(actionItem('收起'))
+  expect(f.flow().getNodes().find((n) => n.id === f.source.id)!.data.expanded).toBe(false)
+})
+it.each([true, false])('opens mixed selected-media batch review from the original toolbar without automatic submission (native=%s)', async (native) => {
+  const settings: ReviewSettings = { profiles: [{ id: 'p', provider: 'bytedance', configured: true, revision: 1 } as ReviewSettings['profiles'][number]] }
+  const f = await fixture(native, 'image/png', 3, (snapshot) => {
+    snapshot.graph.nodes[1].kind = 'video-asset'; snapshot.assets[1].kind = 'video'; snapshot.assets[1].mime = 'video/mp4'
+    snapshot.graph.nodes[2].kind = 'audio-asset'; snapshot.assets[2].kind = 'audio'; snapshot.assets[2].mime = 'audio/wav'
+    return []
+  }, { settings, jobs: [] })
+  const submit = vi.spyOn(f.api, 'submitReview').mockImplementation(async (_canvas, input) => ({
+    ...input, id: crypto.randomUUID(), profileId: 'p', canvasId: 'w', status: 'queued', stage: '', createdAt: 1, updatedAt: 1,
+  }))
+  await selectSources(f)
+  expect(f.host.querySelector('[aria-label="下载选中素材"]')).toBeTruthy()
+  await act(async () => f.host.querySelector<HTMLButtonElement>('[aria-label="Seedance 送审选中素材"]')!.click())
+  expect(document.querySelectorAll('.dc-batch-review-row')).toHaveLength(3)
+  expect(submit).not.toHaveBeenCalled()
+  const confirm = [...document.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent === '批量送审')!
+  await act(async () => { confirm.click(); confirm.click() })
+  expect(submit).toHaveBeenCalledTimes(3)
+  expect(submit.mock.calls.map((call) => call[1].assetId)).toEqual(f.assets.map((asset) => asset.id))
+  expect(document.querySelector('[aria-label="批量素材预审"]')!.textContent).toContain('已提交 3')
+  expect(f.save).not.toHaveBeenCalled(); expect(f.generate).not.toHaveBeenCalled()
+})
+it('keeps batch entry discoverable without configured providers and opens the existing review settings', async () => {
+  const f = await fixture(true, 'image/png', 2)
+  vi.mocked(f.api.reviewSettings).mockResolvedValue({ profiles: (['bytedance', 'byteplus'] as const).map((provider) => ({
+    id: provider, provider, configured: false, revision: 0, projectNameMask: '', accessKeyIdMask: '', accessKeySecretMask: '',
+  })) })
+  await selectSources(f)
+  await act(async () => f.host.querySelector<HTMLButtonElement>('[aria-label="Seedance 送审选中素材"]')!.click())
+  const settings = [...document.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent === '前往设置')!
+  await act(async () => settings.click())
+  expect(document.querySelector('[aria-label="批量素材预审"]')).toBeNull()
+  expect(document.querySelector('.dc-review-settings-grid')).toBeTruthy()
+})
+it('reopens an unresolved batch with the exact original request and preserves accepted items', async () => {
+  const settings: ReviewSettings = { profiles: [{ id: 'p', provider: 'bytedance', configured: true, revision: 1 } as ReviewSettings['profiles'][number]] }
+  const f = await fixture(true, 'image/png', 2, undefined, { settings, jobs: [] })
+  const submit = vi.spyOn(f.api, 'submitReview').mockRejectedValueOnce(new Error('结果未收到'))
+    .mockImplementation(async (_canvas, input) => ({
+      ...input, id: crypto.randomUUID(), profileId: 'p', canvasId: 'w', status: 'queued', stage: '', createdAt: 1, updatedAt: 1,
+    }))
+  const clickText = (text: string) => [...document.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === text)!.click()
+  await selectSources(f)
+  await act(async () => f.host.querySelector<HTMLButtonElement>('[aria-label="Seedance 送审选中素材"]')!.click())
+  await act(async () => clickText('批量送审'))
+  expect(submit).toHaveBeenCalledTimes(2)
+  await act(async () => clickText('关闭'))
+  await act(async () => f.host.querySelector<HTMLButtonElement>('[aria-label="Seedance 送审选中素材"]')!.click())
+  expect(submit).toHaveBeenCalledTimes(2)
+  await act(async () => clickText('继续送审未提交项'))
+  expect(submit).toHaveBeenCalledTimes(3)
+  expect(submit.mock.calls[2]).toEqual(submit.mock.calls[0])
+  expect(document.querySelector('[aria-label="批量素材预审"]')!.textContent).toContain('已提交 2')
+})
+it('hides batch review when the selected nodes have no actual media', async () => {
+  const f = await fixture(true, 'image/png', 2, (snapshot) => {
+    snapshot.graph.nodes.forEach((node) => { node.kind = 'image-generation'; node.assetId = null })
+    snapshot.assets = []
+    return []
+  })
+  await selectSources(f)
+  expect(f.host.querySelector('[aria-label="Seedance 送审选中素材"]')).toBeNull()
+  expect(f.host.querySelector<HTMLButtonElement>('[aria-label="下载选中素材"]')!.disabled).toBe(true)
+})
+it('opens the focused failed-review dialog from real right-click without submitting on opening or passed clicks', async () => {
+  const jobs: PublicReview[] = []
+  const settings: ReviewSettings = { profiles: ['bytedance', 'byteplus'].map((provider) => ({
+    id: provider, provider, configured: true, revision: 1,
+  })) as ReviewSettings['profiles'] }
+  const f = await fixture(true, 'image/png', 1, (snapshot) => {
+    for (const provider of ['bytedance', 'byteplus'] as const) jobs.push({
+      id: crypto.randomUUID(), requestId: crypto.randomUUID(), canvasId: 'w', assetId: snapshot.assets[0].id, provider,
+      profileId: provider, groupType: 'AIGC', status: provider === 'bytedance' ? 'active' : 'failed',
+      stage: '', createdAt: 1, updatedAt: 1, errorMessage: provider === 'byteplus' ? '素材审核未通过' : undefined,
+    })
+    return []
+  }, { settings, jobs })
+  const retry = vi.spyOn(f.api, 'reviewAction'), submit = vi.spyOn(f.api, 'submitReview')
+  const node = f.host.querySelector<HTMLElement>('.react-flow__node')!
+  await f.mouse(node, 'contextmenu', 100, 100, 2)
+  const passed = actionItem('Bytedance · 审核已通过')
+  expect(passed.disabled).toBe(true); await f.clickItem(passed)
+  expect(document.querySelector('[aria-label="Seedance 预审"]')).toBeNull()
+  await f.clickItem(actionItem('BytePlus · 重新送审'))
+  expect(document.querySelector('[aria-label="预审供应商：BytePlus"]')).toBeTruthy()
+  expect(document.querySelector('.dc-review-detail')!.textContent).toContain('素材审核未通过')
+  expect(retry).not.toHaveBeenCalled(); expect(submit).not.toHaveBeenCalled()
 })
 it.each(['outside', 'hide', 'new action', 'Escape'])('discards a late clipboard menu read after %s', async (boundary) => {
   const f = await fixture()

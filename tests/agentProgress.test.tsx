@@ -32,7 +32,7 @@ function native() {
     return loaded
   }
   const conversation = evaluate('dsh-client-ui-conversation')
-  const chat = evaluate('dsh-client-ui-chat', 'exports.chatViewDefinition=chatViewDefinition;exports.processGroupDefinition=processGroupDefinition;exports.toolDefinition=toolDefinition;exports.turnProcessDefinition=turnProcessDefinition;')
+  const chat = evaluate('dsh-client-ui-chat', 'exports.chatViewDefinition=chatViewDefinition;exports.processGroupDefinition=processGroupDefinition;exports.toolDefinition=toolDefinition;exports.turnProcessDefinition=turnProcessDefinition;exports.assistantDefinition=assistantDefinition;')
   return { conversation, chat }
 }
 function entry(seq: number, type: string, data: any) { return { type: 'event', event: { type, seq, time: seq + 1, data, ...(type === 'tool/result' ? { surfaceOp: 'append' } : {}) } } }
@@ -120,5 +120,44 @@ it('publishes specialist and executor dispatch cards immediately outside native 
   assembler.append(entry(5, 'tool/result', { turn: 1, step: 1, message: { id: 'r', role: 'tool', toolCallId: 'dispatch-1',
     source: { kind: 'tool', callId: 'dispatch-1' }, content: [{ type: 'text', text: '{"completed":false}' }] } }))
   assembler.flush()
-  expect([...assembler.snapshot('chat').nodes.values()].find((n: any) => n.kind === 'canvas-dispatch' && n.data.role === 'executor')).toMatchObject({ data: { phase: 'returned' } })
+  expect([...assembler.snapshot('chat').nodes.values()].find((n: any) => n.kind === 'canvas-dispatch' && n.data.role === 'executor')).toMatchObject({ data: { phase: 'blocked' }, anchorSeq: 3 })
+})
+it('keeps each delegation between its surrounding main messages live and after a historical rebuild', () => {
+  const { conversation, chat } = native()
+  const definitions = [canvasDispatchDefinition, chat.assistantDefinition, chat.toolDefinition, chat.turnProcessDefinition]
+  const assembler = new conversation.ConversationNodeAssembler({ entries: () => definitions, fallbackEntry: () => undefined },
+    { entries: () => [chat.chatViewDefinition] }, { entries: () => [chat.processGroupDefinition], forTarget: () => chat.processGroupDefinition })
+  const chunk = (seq: number, step: number, text: string) => ({
+    type: 'transient', event: { type: 'assistant/live-chunk', seq, time: seq, data: { turn: 1, step, chunk: { type: 'text-delta', index: 0, text } } },
+  })
+  const events = [entry(0, 'turn/start', { turn: 1 }), entry(1, 'step/start', { turn: 1, step: 1 }),
+    chunk(2, 1, '先请编剧'), entry(3, 'tool/call', { turn: 1, step: 1, callId: 'story', name: 'canvas_specialist', arguments: '{"operationId":"story-task","role":"story"}' }),
+    entry(4, 'tool/result', { turn: 1, step: 1, message: { role: 'tool', toolCallId: 'story', source: { kind: 'tool', callId: 'story' },
+      content: [{ type: 'text', text: '{"artifactId":"artifact","file":{"relativePath":"saved.md"}}' }] } }),
+    entry(5, 'step/start', { turn: 1, step: 2 }), chunk(6, 2, '接着请画布执行'),
+    entry(7, 'tool/call', { turn: 1, step: 2, callId: 'parallel', name: 'canvas_execute_parallel', arguments: '{"operationId":"parallel-task","tasks":[]}' }),
+    entry(8, 'tool/result', { turn: 1, step: 2, message: { role: 'tool', toolCallId: 'parallel', source: { kind: 'tool', callId: 'parallel' },
+      content: [{ type: 'text', text: '{"completed":true}' }] } }),
+    entry(9, 'step/start', { turn: 1, step: 3 }), chunk(10, 3, '准备好了')]
+  assembler.replaceWindow([], false); assembler.activateTarget('chat')
+  const order = () => {
+    const nodes = assembler.snapshot('chat').nodes
+    return assembler.grouped('chat').entries.filter((row: any) => row.kind === 'node').map((row: any) => nodes.get(row.key))
+      .filter((node: any) => ['assistant-step', 'canvas-dispatch'].includes(node.kind))
+      .map((node: any) => [node.kind, node.anchorSeq])
+  }
+  for (const event of events.slice(0, 4)) { assembler.append(event); assembler.flush() }
+  expect(order()).toEqual([['assistant-step', 2], ['canvas-dispatch', 3]])
+  for (const event of events.slice(4)) { assembler.append(event); assembler.flush() }
+  const expected = [['assistant-step', 2], ['canvas-dispatch', 3], ['assistant-step', 6], ['canvas-dispatch', 7], ['assistant-step', 10]]
+  expect(order()).toEqual(expected)
+  const history = events.map((value) => value.type === 'transient' ? {
+    type: 'event', event: { type: 'assistant/message', seq: value.event.seq, time: value.event.time, surfaceOp: 'append',
+      data: { turn: 1, step: (value.event.data as any).step, message: { id: `message-${value.event.seq}`, role: 'assistant',
+        content: [{ type: 'text', text: (value.event.data as any).chunk.text }] } } },
+  } : value)
+  assembler.replaceWindow(history, false); assembler.flush()
+  expect(order()).toEqual(expected)
+  const capsules = [...assembler.snapshot('chat').nodes.values()].filter((node: any) => node.kind === 'canvas-dispatch') as any[]
+  expect(capsules.map((node) => node.data.phase)).toEqual(['returned', 'returned'])
 })

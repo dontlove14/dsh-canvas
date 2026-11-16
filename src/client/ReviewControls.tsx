@@ -1,7 +1,7 @@
 import { useContext } from 'react'
 import type { Asset } from '../shared/contracts'
-import { REVIEW_BUSY, REVIEW_PROVIDERS, ReviewStatusLabels } from '../shared/seedanceReview'
-import { ReviewContext, useAssetReviews, useReviewAvailability } from './reviewState'
+import { REVIEW_BUSY, ReviewStatusLabels } from '../shared/seedanceReview'
+import { ReviewContext, useAssetReviews, useReviewProviders } from './reviewState'
 import { UiButton } from './ui'
 
 export function ReviewIcon({ result }: { result?: 'active' | 'failed' | 'unknown' }) {
@@ -13,9 +13,9 @@ export function ReviewIcon({ result }: { result?: 'active' | 'failed' | 'unknown
 }
 export function ReviewButton({ asset }: { asset: Asset }) {
   const environment = useContext(ReviewContext)
-  const configured = useReviewAvailability()
+  const providers = useReviewProviders()
   const jobs = useAssetReviews(asset.id)
-  if (!environment || !configured || REVIEW_PROVIDERS.every((provider) => jobs.some((job) => job.provider === provider.id && job.status === 'active'))) return null
+  if (!environment || !providers.length || providers.every((provider) => jobs.some((job) => job.provider === provider && job.status === 'active'))) return null
   return <UiButton title="Seedance 预审" aria-label={`Seedance 预审：${asset.filename}`} data-review-asset={asset.id}
     onDoubleClick={(event) => event.stopPropagation()} onClick={(event) => { event.stopPropagation(); environment.open(asset) }}><ReviewIcon /></UiButton>
 }
