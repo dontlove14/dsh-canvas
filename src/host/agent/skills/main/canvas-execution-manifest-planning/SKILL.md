@@ -10,10 +10,13 @@ description: Build exact authorized canvas execution manifests. Use before any w
 
 ## 编制步骤
 
+场景create/update清单使用sceneRef{artifactId,sceneId,parentAssetIds?,parentCoverageId?}和计划imagePurpose。artifactId是已保存scenePlan；普通子场景的parentCoverageId是七项完整实际检查，parentAssetIds冻结同一检查图片集。批次artifactIds同时授权计划与覆盖成果，真实references/token同次写入。根先出真实结果再准备子节点，不把父/子待生成条目塞入一次独立并行新建；coverage-supplement可在父缺区时引用真实父图先准备。宿主创建、修改、连线和交接复核原任务快照与文件，不以当前连线伪造生成来源。
+
 1. **读当前基准**：核对真实画布、用户控制、目标节点、现有prompt/参数/引用与获授素材。已存artifactId标明规格依据，但不凭文档显示名当nodeId/assetId；人工修改后先比对新目标，不能旧稿覆盖新内容。
 2. **逐项确定变化**：每项写目标、要改字段、保持项和依赖。更新仅写实际需要的patch字段；需要修改prompt/references时同次写真实边和对应token，保留仍需要的原引用。不传无关旧参数或用空值清掉未指定内容。
 3. **使用真实调用形状**：批次字段为operationId/task/commands/artifactIds，按需executionMode与allowTts；每项是`{tool,input}`，input内有独立operationId、revision及该工具完整参数。只使用工具目录中的共享契约，不增加临时manifest字段、任意工具、占位UUID或外部job/REF编号。
 4. **固定真实媒体输入**：references逐项为source/assetId，prompt使用对应`{{asset:实际UUID}}`并说明用途；模式/firstFrameId/lastFrameId不代替连线。必要人物、服装、场景、道具和适用音色按实际模型预算核对，派生分镜读取其生成当时原始依赖。缺ID或超限退回协调，不猜素材或静默删必要输入。
+   图片create/update清单用imagePurpose声明获审用途；人物/物品多视图使用16:9预设，场景全景21:9，填写模型capabilities中真实size，不手算。模型不支持先重选，不只改prompt比例；场景细节引用认可全景的真实source/assetId/token并保持地理。多视图板无格内独立ID，未生成全景不能作为本批未来参考。执行者不补选角度、尺寸或修改用途。
 5. **排出读写依赖**：共同读取同一已存素材可以独立；共同写节点、改上游、导入后引用或需要新建节点回执则有依赖。当前create契约不接受自定nodeId，后项需要新nodeId/assetId时先执行前项、核对真实回执，再准备后批；serial也不能把未来结果占位符变为真实ID。
 6. **选执行方式**：多个已确定且无本批引用/布局锚点依赖的新节点用canvas_execute默认auto分给最多4个真实实例。用户明确顺序用executionMode=serial；单项、混合或本批依赖保持顺序。其他独立任务用canvas_execute_parallel，tasks各为完整批次，dependsOn引用同组前置批次operationId；宿主只启动已完成前置的分支，不能指向成果/节点ID。
 7. **复验并核对原身份**：提交前复验revision/epoch、精确授权、有效模型及相关资源指纹；普通编辑仅由宿主在相关指纹未变时重基，付费生成保持原快照。批次ID与每项ID唯一且稳定；原key/input先核对回执，未知、失败或中断时不通过换ID重派原批次。

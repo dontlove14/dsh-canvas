@@ -2,6 +2,8 @@ import { z } from 'zod'
 import { CanvasNodeSchema, IdSchema } from './contracts'
 import { AutoPlacementSchema } from './presentation'
 import { StepNote } from './agent'
+import { ImagePurposeSchema } from './imageAssets'
+import { SceneRefSchema } from './scenes'
 
 const operation = {
   operationId: IdSchema, revision: z.number().int().nonnegative(),
@@ -19,13 +21,15 @@ export const EXECUTION_SCHEMAS = {
     position: z.object({ x: z.number().finite(), y: z.number().finite() }).strict().optional(),
     placement: AutoPlacementSchema.optional(), params: CanvasNodeSchema.shape.params.removeDefault().optional(), references,
     referenceExclusions: ReferenceExclusionsSchema.optional(),
+    imagePurpose: ImagePurposeSchema.optional(),
+    sceneRef: SceneRefSchema.optional(),
   }).strict(),
   canvas_update_node: z.object({
     ...operation, nodeId: IdSchema, patch: z.object({
       title: CanvasNodeSchema.shape.title.optional(), prompt: CanvasNodeSchema.shape.prompt.removeDefault().optional(),
       params: CanvasNodeSchema.shape.params.removeDefault().optional(), modelId: CanvasNodeSchema.shape.modelId.removeDefault().optional(),
       position: CanvasNodeSchema.shape.position.optional(), selectedResultId: CanvasNodeSchema.shape.selectedResultId.removeDefault().optional(),
-    }).strict(), references, referenceExclusions: ReferenceExclusionsSchema.optional(),
+    }).strict(), references, referenceExclusions: ReferenceExclusionsSchema.optional(), imagePurpose: ImagePurposeSchema.optional(), sceneRef: SceneRefSchema.optional(),
   }).strict(),
   canvas_connect: z.object({ ...operation, source: IdSchema, target: IdSchema, assetId: IdSchema }).strict(),
   canvas_import_attachment: z.object({
@@ -46,7 +50,8 @@ export const ExecutionBatchSchema = z.object({
   operationId: IdSchema, task: z.string().trim().min(1).max(24000),
   commands: z.array(ExecutionCommandSchema).min(1).max(100),
   executionMode: z.enum(['auto', 'serial']).optional(),
-  allowTts: z.boolean().default(false), artifactIds: z.array(IdSchema).max(100).default([]), ...StepNote,
+  allowTts: z.boolean().default(false), artifactIds: z.array(IdSchema).max(100).default([]),
+  handoffRefs: z.array(z.object({ refId: IdSchema, taskId: IdSchema }).strict()).max(8).optional(), ...StepNote,
 }).strict().refine((args) => JSON.stringify(args).length <= 256000, '执行批次过大，请拆分')
 export const ParallelExecutionSchema = z.object({
   operationId: IdSchema,

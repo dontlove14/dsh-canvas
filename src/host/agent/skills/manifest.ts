@@ -9,6 +9,7 @@ import m2 from './main/canvas-plan-review-and-handoff/SKILL.md?raw'
 import m3 from './main/canvas-execution-manifest-planning/SKILL.md?raw'
 import m4 from './main/canvas-voice-choice-and-audition/SKILL.md?raw'
 import m5 from './main/canvas-task-failure-diagnosis/SKILL.md?raw'
+import m6 from './main/canvas-stage-user-review/SKILL.md?raw'
 import s1 from './story/canvas-narrative-structure/SKILL.md?raw'
 import s2 from './story/canvas-long-source-adaptation/SKILL.md?raw'
 import s3 from './story/canvas-script-writing/SKILL.md?raw'
@@ -110,7 +111,7 @@ const RESOURCE_TEXTS: Record<string, Record<string, string>> = {
   'canvas-asset-generation-spec': { 'references/asset-image-spec-workbook.md': assetImageSpecWorkbook },
 }
 export const PACKAGED_SKILLS: ReadonlyMap<string, PackagedSkill> = new Map(
-  [c1, c2, c3, c4, m1, m2, m3, m4, m5, s1, s2, s3, a1, a2, a3, d1, d2, d3, d4, au1, au2, au3, v1, v2, r1, r2, r3, e1, e2, gpt, banana, seedream, seedance, minimax, wan, kling].map((raw) => {
+  [c1, c2, c3, c4, m1, m2, m3, m4, m5, m6, s1, s2, s3, a1, a2, a3, d1, d2, d3, d4, au1, au2, au3, v1, v2, r1, r2, r3, e1, e2, gpt, banana, seedream, seedance, minimax, wan, kling].map((raw) => {
     const parsed = /^---\nname: ([a-z0-9-]+)\ndescription: ([^\n]+)\n---\n([\s\S]+)$/.exec(raw)
     if (!parsed) throw new Error('Invalid packaged Skill frontmatter')
     const [, name, description, content] = parsed

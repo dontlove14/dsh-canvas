@@ -33,8 +33,8 @@ export async function agentSkillIdentity(directory, version) {
     }
     skills.push({ name, description, sha256: digest(body), resources })
   }
-  assert.equal(skills.length, 36)
-  assert.equal(new Set(skills.map((skill) => skill.name)).size, 36)
+  assert.equal(skills.length, 37)
+  assert.equal(new Set(skills.map((skill) => skill.name)).size, 37)
   return { version, skills, files: hashes }
 }
 export async function writeAgentSkillIdentity(directory, version) {

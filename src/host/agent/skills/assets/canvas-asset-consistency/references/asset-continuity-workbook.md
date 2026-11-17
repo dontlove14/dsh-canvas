@@ -1,5 +1,7 @@
 # 资产连续性工作表
 
+全景检查模板：planArtifactId/sceneId/imageAssetIds/hiddenAreas；front、right、back、left、ceiling、ground、seam逐项填写status=covered/missing/unknown、证据assetIds和具体observation。先canvas_view_image读本批每份原图，下一次模型请求后保存review.sceneCoverage；draft.dependencies含计划ID，draft.assetIds含检查图，宿主填sceneEvidence。顶部未见标missing，接缝光向/门窗尺度不连续列缺口，关闭门内保留hiddenAreas。比例21:9或提示词720°不是证据；七项全covered仍专业结论，用户认可另记。补图后新ID保存检查，原成果保留。
+
 用于本批授权范围的规格、状态和真实参考核对。示例与模板不是项目事实；不改旧素材、图、DDL、任务或认可。
 
 ## 1. 身份与证据基准
@@ -59,6 +61,10 @@
 教学：分镜图使用人物旧服装图生成；源人物节点现在显示新服装。核对这份分镜必须追溯其生成当时的旧assetId，不能用源节点最新图重新解释旧镜头。需要新服装时提出当前目标的新规格与参考建议，历史任务保持。
 
 分镜图看似含有人物并不等于原始身份参考不再必要。按实际模型能力列输入用途、类型与总数；超限交主级协调，不由资产角色自动排除必要图、添加边或选择其他供应商。
+
+多视图专项：人物/物品板16:9；同一身份、单一造型/状态，侧背图尺度与结构一致，自身左右标记不镜像，各格不当独立角色/assetId。场景专项：全景21:9；四周连续锚点、顶底、遮挡区逐项核对。比例合规不是覆盖合格。
+
+局部派生记录认可全景的实际assetId、当时referenceDependencies及目标区域/方向；对照固定门窗、尺度、材质和光态。只有局部图而没有必要空间基准时报告缺输入，不声称局部能自动还原整个场景；视频按所选模型预算同时保留必要全景和相关局部。
 
 ## 5. 修订影响报告
 

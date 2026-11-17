@@ -57,6 +57,8 @@ export class AgentSpaceResources {
   private pending?: Promise<void>
   private abort?: AbortController
   private generation = 0
+  private loadedScope?: 'office' | 'dispatch'
+  private preparingScope?: 'office' | 'dispatch'
   constructor(private api: Pick<CanvasApi, 'url'>, private decode = decodeResource) {}
   readonly subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener) } }
   readonly getSnapshot = () => this.snapshot
@@ -71,9 +73,11 @@ export class AgentSpaceResources {
   }
   url(file: string) { return this.resources.get(file)?.url }
   video(file: string) { return this.resources.get(file)?.video }
-  load(): Promise<void> {
-    if (this.snapshot.status === 'ready') return Promise.resolve()
-    if (this.pending) return this.pending
+  loadDispatch() { return this.load('dispatch') }
+  load(mode: 'office' | 'dispatch' = 'office'): Promise<void> {
+    if (this.snapshot.status === 'ready' && (this.loadedScope === 'office' || this.loadedScope === mode)) return Promise.resolve()
+    if (this.pending) return this.preparingScope === mode ? this.pending : this.pending.then(() => this.load(mode))
+    this.preparingScope = mode
     const abort = this.abort = new AbortController(), generation = ++this.generation
     this.publish('loading')
     const current = () => { abort.signal.throwIfAborted(); if (generation !== this.generation) throw new Error('资源准备已结束') }
@@ -93,8 +97,11 @@ export class AgentSpaceResources {
             throw new Error('资源清单不完整')
           this.manifest = catalog
         }
+        const names = new Set((this.manifest.actions ?? []).filter((action) => action.role !== 'main' && action.action === 'work-front')
+          .flatMap((action) => [action.video, action.poster]))
+        const files = mode === 'dispatch' ? this.manifest.files.filter((file) => names.has(file.file)) : this.manifest.files
         const errors: unknown[] = []
-        await parallelLimit(this.manifest.files, 4, async (entry) => {
+        await parallelLimit(files, 4, async (entry) => {
           if (this.resources.has(entry.file)) return
           try {
             current()
@@ -126,7 +133,7 @@ export class AgentSpaceResources {
             this.resources.set(entry.file, { url: URL.createObjectURL(blob), ready: false })
           } catch (error) { current(); errors.push(error) }
         })
-        await parallelLimit(this.manifest.files, 2, async (entry) => {
+        await parallelLimit(files, 2, async (entry) => {
           const resource = this.resources.get(entry.file)
           if (!resource || resource.ready) return
           try { await this.decode(resource, entry, abort.signal); current(); resource.ready = true; this.publish('loading') }
@@ -138,18 +145,20 @@ export class AgentSpaceResources {
           }
         })
         current()
-        if (errors.length || this.manifest.files.some((entry) => !this.resources.get(entry.file)?.ready))
+        if (errors.length || files.some((entry) => !this.resources.get(entry.file)?.ready))
           throw new Error('资源尚未准备完整')
+        this.loadedScope = mode
         this.publish('ready')
       } catch (error) {
         if (generation === this.generation) this.publish('error')
         throw error
-      } finally { if (generation === this.generation) this.pending = undefined }
+      } finally { if (generation === this.generation) { this.pending = undefined; this.preparingScope = undefined } }
     })()
     this.pending = work
     return work
   }
   dispose() {
+    this.loadedScope = undefined; this.preparingScope = undefined
     this.generation++; this.abort?.abort(); this.pending = undefined
     for (const resource of this.resources.values()) {
       resource.video?.pause(); resource.video?.removeAttribute('src'); resource.video?.load()

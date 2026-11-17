@@ -1,5 +1,13 @@
 # 无限画布 · DeepSeek Harness 插件
 
+0.2.163：同套房、楼内房间先生成共享父场景，再用真实父图派生子场景。全景实际检查四周、顶部、地面与接缝，缺区先补图后派生；子房间全景仍21:9，隐藏空间按明确布局依据处理。见[父场景与覆盖](docs/adr/0118-parent-scene-provenance-and-panorama-coverage.md)。
+
+0.2.161：人物、物品资产默认16:9多视图，场景全景21:9并规划四周与顶底覆盖；选型按真实比例能力筛选。场景细节从用户认可的全景参考派生，各阶段仍先检查。见[资产覆盖与选型](docs/adr/0116-multiview-assets-and-panorama-model-requirements.md)。
+
+0.2.162：关键创作阶段完成后，Agent展示成果卡片并结束回复；下一条消息正常继续、改稿或答疑，无需固定措辞确认。“改吧，继续”不再被阶段确认拦截；卡片仍打开右侧原文档。见[阶段接续](docs/adr/0117-stage-reply-boundaries-without-consent-gates.md)。
+
+0.2.159：暂时移除对话左上角 Agent 空间展示，保留实现与消息协同胶囊。专业成果改为短回执和分页读取，长任务分段保存，输出额度耗尽时保留已保存成果与续接缺口。见[有界交接](docs/adr/0114-suspended-agent-space-and-bounded-handoffs.md)。
+
 0.2.158：框选媒体时，顶部按钮组增加“Seedance 送审”，批量跳过审核通过项并提交未送审/失败素材；展开堆叠的任意卡片右键均可收起。见[批量送审](docs/adr/0113-selected-media-batch-review-and-stack-collapse.md)。
 
 0.2.157：节点右键增加下载、放大查看、旋转、堆叠与 Seedance 送审等已有操作；审核通过显示“审核已通过”并禁用，失败支持“重新送审”。展开后操作针对右键点到的具体素材，原按钮保留。见[节点右键](docs/adr/0112-node-context-actions-and-review-status.md)。

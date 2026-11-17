@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { CollaborationClient } from '../src/client/collaboration'
-import { CollaborationPanel, DispatchCard } from '../src/client/collaborationView'
+import { CollaborationPanel, DispatchCard, installCollaborationDispatch } from '../src/client/collaborationView'
 import { dispatchState } from '../src/client/DispatchCapsule'
 import type { AgentSpaceResources } from '../src/client/agentSpaceResources'
 import { readFileSync } from 'node:fs'
@@ -11,6 +11,16 @@ import type { CollaborationTask } from '../src/shared/collaboration'
 
 vi.mock('thinking-orbs', () => ({ ThinkingOrb: (props: any) => <span data-orb={props.state} data-paused={String(props.paused)} /> }))
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); document.body.replaceChildren() })
+it('keeps native collaboration capsules registered while omitting the suspended office overlay', () => {
+  const slots: string[] = [], definitions: unknown[] = []
+  const scope = { effect: (fn: () => unknown) => fn(),
+    uiConversation: { events: { register: (definition: unknown) => { definitions.push(definition); return () => {} } } },
+    slots: { inject: (name: string, fn: () => unknown) => { slots.push(name); fn() }, register: () => () => {} } }
+  installCollaborationDispatch({ inject: (_names: string[], fn: (scope: any) => void) => fn(scope) } as any,
+    { client: {} as CollaborationClient }, () => null)
+  expect(slots).toEqual(['conversation.chat.node'])
+  expect(definitions).toHaveLength(1)
+})
 function task(id = 'task'): CollaborationTask {
   return { id, rootId: 'session', projectId: 'project', childId: 'child', parentCallId: 'call', role: 'story', title: '分集任务', task: '授权章节任务',
     createdAt: 1, updatedAt: 1, revision: 1, state: 'running', main: 'pending', sourceRefs: [], inputRefs: [], nodeIds: [],

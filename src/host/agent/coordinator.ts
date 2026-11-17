@@ -21,11 +21,15 @@ import { executionIntent, type ExecutionCommand } from '../../shared/execution'
 import { ExecutionScheduler, executionResources, resourceFingerprint, type Resources } from './executionScheduler'
 import { capabilities, taskSkills } from './capabilities'
 import { AgentVideoSound } from './videoSound'
+import { AgentHandoffStore } from './handoffStore'
+import { CreativeStages } from './stages'
+import { AgentWorkspace } from './workspace'
+import { AgentScenes } from './scenes'
 
 declare module '@deepseek-ai/cordis' { interface Context { canvasAgent: CanvasAgentCoordinator } }
 const internalPresets = new Set(INTERNAL_CANVAS_PRESETS)
 export interface AgentMember { agent: Agent; role: 'main' | 'executor' | SpecialistRole; rootId: string }
-export interface CreativeBinding { projectId: string; taskId: string; sourceIds: string[]; artifactIds: string[]; nodeIds: string[]; assetIds: string[]; skillNames?: string[]; planningModels?: PlanningModel[] }
+export interface CreativeBinding { projectId: string; taskId: string; sourceIds: string[]; artifactIds: string[]; nodeIds: string[]; assetIds: string[]; skillNames?: string[]; planningModels?: PlanningModel[]; handoffRefs?: Array<{ refId: string; taskId: string }> }
 /** All foreground writes and paid dispatch admissions share one commit queue. */
 export class CanvasAgentCoordinator extends Service {
   readonly ledger: AgentLedger
@@ -34,6 +38,9 @@ export class CanvasAgentCoordinator extends Service {
   readonly generationModels: AgentModelSelection
   readonly videoSound = new AgentVideoSound()
   readonly creative: CreativeProjects
+  readonly scenes: AgentScenes
+  readonly handoffs: AgentHandoffStore
+  readonly stages: CreativeStages
   readonly collaboration: AgentCollaboration
   private bindings = new Map<string, CreativeBinding>()
   private executions = new Map<string, { control: CanvasControl; commands: ExecutionCommand[]; allowTts: boolean; inputRevision: number; fingerprints: Map<string, string> }>()
@@ -52,6 +59,10 @@ export class CanvasAgentCoordinator extends Service {
     this.executionScheduler = new ExecutionScheduler(canvas.config.maxConcurrentAgents ?? 4)
     this.ledger = new AgentLedger(canvas.config.dataDir)
     this.creative = new CreativeProjects(canvas.config.dataDir)
+    this.scenes = new AgentScenes(canvas.config.dataDir, canvas, this.creative)
+    this.stages = new CreativeStages(canvas.config.dataDir)
+    this.handoffs = new AgentHandoffStore(canvas.config.dataDir)
+    ctx.effect(() => () => this.handoffs.close())
     this.collaboration = new AgentCollaboration(canvas.config.dataDir, this.creative)
     ctx.effect(() => this.creative.subscribe(() => this.collaboration.refresh()))
     ctx.effect(() => ctx.root.on('session/event', (session, event) => this.collaboration.observe(session.id, event)))
@@ -63,7 +74,10 @@ export class CanvasAgentCoordinator extends Service {
       (id) => ctx.agents.get(id as SessionId)?.status === 'running')
     ctx.effect(() => ctx.root.on('agent/status', ({ agent }) => {
       if (this.members.get(agent.id)?.role === 'main') {
+        if (agent.status === 'running') this.handoffs.activate(agent.id)
+        else if (!this.children.get(agent.id)?.size) void this.handoffs.settle(agent.id).catch(() => {})
         if (agent.status !== 'running') this.presentation.endRoot(agent.id)
+        if (agent.status !== 'running') void this.stages.yieldRoot(agent).catch(() => {})
         this.presentation.changed()
       }
     }))
@@ -75,7 +89,19 @@ export class CanvasAgentCoordinator extends Service {
       }
     }))
   }
-  async init() { await this.ledger.init(); await this.creative.init(); await this.collaboration.init(); await this.presentation.init() }
+  async init() { await this.ledger.init(); await this.creative.init(); await this.scenes.init(); await this.stages.init(); await this.handoffs.init(); await this.collaboration.init(); await this.presentation.init() }
+  async openStage(rootId: string, operationId: string, artifactId: string, signal: AbortSignal) {
+    const item = this.stages.item(rootId, operationId, artifactId), root = this.ctx.agents.get(rootId as SessionId)
+    if (!root || this.member(root).role !== 'main') throw new CanvasError('请先打开成果所属会话', 403, 'CREATIVE_STAGE_SCOPE')
+    if (item.file) {
+      await new AgentWorkspace(this.ctx).verify(root, item.file, signal)
+      const encode = (value: string) => encodeURIComponent(value).replace(/%3A/gi, ':')
+      return { address: `dsh-resource://file/session/${encode(rootId)}/${item.file.path.replace(/\\/g, '/').split('/').map(encode).join('/')}` }
+    }
+    if (!item.canvasId || !item.nodeIds.every((id) => this.canvas.store.state(item.canvasId!).graph.nodes.some((node) => node.id === id)))
+      throw new CanvasError('原阶段节点已不可用', 409, 'CREATIVE_STAGE_STALE')
+    return { canvasId: item.canvasId, nodeId: item.nodeIds[0] }
+  }
   serial<T>(operation: () => Promise<T>): Promise<T> {
     const work = this.queue.then(operation)
     this.queue = work.catch(() => {})
@@ -114,11 +140,13 @@ export class CanvasAgentCoordinator extends Service {
   }
   unregister(agent: Agent) {
     if (this.members.get(agent.id)?.agent !== agent) return
+    if (this.members.get(agent.id)?.role === 'main') void this.handoffs.settle(agent.id, true).catch(() => {})
     this.members.delete(agent.id)
     this.presentation.endExecutor(agent.id)
     this.bindings.delete(agent.id); this.executions.delete(agent.id)
     this.generationModels.clear(agent)
     this.videoSound.clear(agent)
+    this.scenes.clear(agent)
     this.routes.delete(agent.id)
     this.manualInputs.delete(agent.id)
     this.restrictions.get(agent)?.dispose(); this.restrictions.delete(agent)
@@ -311,7 +339,10 @@ export class CanvasAgentCoordinator extends Service {
   trackChild(rootId: string, dispose: () => Promise<void>) {
     const set = this.children.get(rootId) ?? new Set()
     this.children.set(rootId, set); set.add(dispose)
-    return () => { set.delete(dispose); if (!set.size) this.children.delete(rootId) }
+    return () => { set.delete(dispose); if (!set.size) {
+      this.children.delete(rootId)
+      if (this.members.get(rootId)?.agent.status !== 'running') void this.handoffs.settle(rootId).catch(() => {})
+    } }
   }
   async specialist(agent: Agent, key: string, args: unknown, operation: () => Promise<unknown>,
     options: { signal?: AbortSignal; resources?: Resources; group?: boolean } = {}) {

@@ -45,12 +45,27 @@ dependencies写在draft中，仅使用获授或本批已存成果ID；assetIds�
 structured_output({
   result: {
     artifactId: 本批最终成果的实际保存回执ID,
-    summary: 简短说明本批完成项、已保存依赖与必要缺口
+    summary: 800字以内本批完成项、已保存依赖与必要缺口,
+    remaining: [] // 未完成时写实际范围，不覆盖检查点中的未决项
   }
 })
 ```
 
 不重复全文、不交获授旧成果冒充新产出、不把本批依赖结果都改成taskId。仅尚未保存且完整draft回传接口允许时才返回完整draft，明确未持久保存；不能返回计划artifactId声称保存成功。
+
+每段约4000–6000字保存后记录真实检查点：
+
+```text
+creative_progress({
+  progress: "场次1已保存，场次2待写",
+  checkpoint: { artifactIds: [本批场次1实际ID], completed: ["场次1"], remaining: ["场次2"] }
+})
+creative_artifact_read({ artifactId: 实际ID, start: 0, length: 2000, metadataCursor: 0 })
+// 下一页用返回next；来源、依赖、素材用metadataNext，不重复整份全文。
+creative_handoff_read({ refId: 宿主返回引用, taskId: 原批次ID, start: 0, length: 2000 })
+```
+
+主级新批次仅续接缺口：continuationTaskId=原已结束批次，artifactIds显式含原已保存成果。临时回执交下游用handoffRefs=[{refId,taskId}]明确授权；专业角色不能凭主级会话或文件路径猜授权。源在消费者与主级结束后延迟清理，失败/未读24小时、运行中不清理、正式成果不删除。
 
 ## 4. 主级接续与执行回执
 
@@ -79,6 +94,8 @@ executor：按原顺序逐命令真实回执：
 **版本与认可。** A已认可，B是新修订草稿，A保留认可、B等待真实用户决定。来源更新使某成果needsReview=true时主级报告影响并规划复核，不能把旧认可清空或新稿自动标approved。
 
 **部分失败。** executor三命令中两项有成功回执，第三未知；如实按顺序交两项真实ID与第三缺口。反例：猜第三成功、改state为completed，或自动重派原批次/生成。
+
+**输出耗尽。** CHILD_OUTPUT_LIMIT且A已保存，主级核对A和检查点，只续接缺口；无保存成果就报告无法恢复未保存内容。反例：将子级max-tokens说成已证实主级输入超限、读取隐藏推理拼稿，或重派原整批。
 
 **长文件名。** 标题可在展示时缩写，但文件真实UUID和扩展名完整，读取以实际file/ID为准。反例：重新拼截断UUID路径或重新渲染“同名”成果。
 

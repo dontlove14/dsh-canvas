@@ -25,6 +25,10 @@ import { GENERATION_HANDOFF_REASON, isGenerationHandoff } from '../src/shared/ag
 import { MAIN_PROMPT, specialistPrompt } from '../src/host/agent/methods'
 import { PACKAGED_SKILLS } from '../src/host/agent/skills/manifest'
 import { AGENT_CAPABILITIES } from '../src/host/agent/capabilities'
+import { scenePlanFixture } from './support/scenes'
+import { PANORAMA_AREAS } from '../src/shared/scenes'
+import { resolvePrompt } from '../src/shared/promptMentions'
+import { AgentScenes } from '../src/host/agent/scenes'
 import type { AgentRole } from '../src/shared/agent'
 import { AgentLedger } from '../src/host/agent/ledger'
 import { CanvasNodeSchema, NodeKindSchema, defaultTtsParams } from '../src/shared/contracts'
@@ -38,6 +42,136 @@ const cleanup: Array<() => Promise<unknown>> = []
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close() })
 const simpleDraft = (title = '单元分析', dependencies: string[] = []) => ({ kind: 'brief' as const, title, content: '实际读取的单元分析', dependencies, assetIds: [] })
 const hashBytes = (body: Buffer) => createHash('sha256').update(body).digest('hex')
+describe('Bounded creative handoffs and checkpoints', () => {
+  it('keeps large saved/unsaved draft replies short and reconstructs only authorized artifact pages', async () => {
+    const f = await fixture(false); f.coordinator.setRoute(f.agent, { provider: 'fixture', model: 'vision' })
+    const content = '场次正文😀\n'.repeat(2200), artifactId = randomUUID(), taskId = randomUUID()
+    let projectId = ''
+    const spawn = vi.fn(async (spec: any) => {
+      const child = await f.child('story', spec.childId), binding = f.coordinator.binding(child); projectId = binding.projectId
+      const saved = await f.registry.execute({ agent: child, name: 'creative_artifact_save',
+        arguments: { artifactId, draft: { ...simpleDraft(), content } }, callId: ToolCallId(randomUUID()), signal: spec.signal })
+      expect(saved).toMatchObject({ isError: false, value: { artifact: { id: artifactId, taskId } } })
+      expect(Buffer.byteLength(JSON.stringify(saved.value))).toBeLessThan(8192)
+      expect((saved.value as any).artifact.draft).toBeUndefined()
+      return { childId: child.id, result: Promise.resolve({ stopReason: 'completed', structured: { result: { artifactId, summary: '已保存正文' } } }),
+        dispose: async () => f.coordinator.unregister(child) }
+    })
+    Object.assign(f.ctx.subagents, { startActivation: spawn })
+    const args = { operationId: taskId, role: 'story', task: '保存一份长成果' }
+    const reply = await f.call('canvas_specialist', args)
+    expect(reply).toMatchObject({ isError: false, value: { artifactId, completed: true } })
+    expect(Buffer.byteLength(JSON.stringify(reply.value))).toBeLessThan(8192)
+    expect((reply.value as any).draft).toBeUndefined()
+    let start: number | null = 0; const pages: string[] = []
+    while (start !== null) {
+      const read = await f.call('creative_artifact_read', { artifactId, start })
+      expect(read.isError).toBe(false)
+      expect(Buffer.byteLength(JSON.stringify(read.value))).toBeLessThanOrEqual(8192)
+      const page = (read.value as any).page; pages.push(page.text); start = page.next
+    }
+    expect(pages.join('')).toBe(content)
+    expect(f.coordinator.creative.artifact(projectId, artifactId).draft.content).toBe(content)
+    const unrelated = await f.child('review')
+    expect(await f.registry.execute({ agent: unrelated, name: 'creative_artifact_read', arguments: { artifactId },
+      callId: ToolCallId(randomUUID()), signal: new AbortController().signal })).toMatchObject({ isError: true })
+    expect(await f.call('canvas_specialist', args)).toMatchObject({ isError: false, value: reply.value })
+    expect(spawn).toHaveBeenCalledTimes(1)
+    expect((await readdir(join(f.dir, 'agent-handoffs')))).toEqual(['index.json'])
+    Object.assign(f.ctx.subagents, { startActivation: async (spec: any) => {
+      const child = await f.child('story', spec.childId)
+      return { childId: child.id, result: Promise.resolve({ stopReason: 'completed', structured: { result: { ...simpleDraft('兼容未保存正文'), content } } }),
+        dispose: async () => f.coordinator.unregister(child) }
+    } })
+    await stageUserReply(f)
+    const fallback = await f.call('canvas_specialist', { operationId: randomUUID(), role: 'story', task: '兼容原未保存结果' })
+    expect(fallback).toMatchObject({ isError: false, value: { title: '兼容未保存正文', contentLength: content.length } })
+    expect(Buffer.byteLength(JSON.stringify(fallback.value))).toBeLessThan(8192)
+    expect((fallback.value as any).draft).toBeUndefined()
+  })
+  it('verifies checkpoint receipts and preserves unresolved scope even when the final result claims no gaps', async () => {
+    const f = await fixture(false); f.coordinator.setRoute(f.agent, { provider: 'fixture', model: 'vision' })
+    const artifactId = randomUUID(), taskId = randomUUID()
+    Object.assign(f.ctx.subagents, { startActivation: async (spec: any) => {
+      const child = await f.child('story', spec.childId)
+      const call = (name: string, args: unknown) => f.registry.execute({ agent: child, name, arguments: args, callId: ToolCallId(randomUUID()), signal: spec.signal })
+      expect(await call('creative_progress', { progress: '伪造完成', checkpoint: { artifactIds: [artifactId], completed: ['场次1'], remaining: [] } })).toMatchObject({ isError: true })
+      expect(await call('creative_artifact_save', { artifactId, draft: simpleDraft() })).toMatchObject({ isError: false })
+      expect(await call('creative_progress', { progress: '场次1完成', checkpoint: { artifactIds: [artifactId], completed: ['场次1'], remaining: ['场次2'] } })).toMatchObject({ isError: false })
+      return { childId: child.id, result: Promise.resolve({ stopReason: 'completed', structured: { result: { artifactId, remaining: [] } } }),
+        dispose: async () => f.coordinator.unregister(child) }
+    } })
+    const reply = await f.call('canvas_specialist', { operationId: taskId, role: 'story', task: '两个场次' })
+    expect(reply).toMatchObject({ isError: false, value: { completed: false, remaining: ['场次2'] } })
+    expect(f.coordinator.collaboration.task(f.agent.id, taskId).state).toBe('blocked')
+    expect(await f.call('canvas_specialist', { operationId: randomUUID(), continuationTaskId: taskId, role: 'story', task: '继续场次2' })).toMatchObject({ isError: true })
+  })
+  it('distinguishes missing saved output and invalid structure without guessing main input overflow', async () => {
+    const f = await fixture(false); f.coordinator.setRoute(f.agent, { provider: 'fixture', model: 'vision' })
+    for (const stopReason of ['max-tokens', 'completed']) {
+      if (f.coordinator.stages.current(f.agent.id)) await stageUserReply(f)
+      Object.assign(f.ctx.subagents, { startActivation: async (spec: any) => {
+        const child = await f.child('story', spec.childId)
+        return { childId: child.id, result: Promise.resolve({ stopReason, structured: { broken: true } }),
+          dispose: async () => f.coordinator.unregister(child) }
+      } })
+      const reply = await f.call('canvas_specialist', { operationId: randomUUID(), role: 'story', task: '未产生有效成果' })
+      expect(reply).toMatchObject({ isError: false, value: { completed: false, stopReason, artifactOutputIds: [],
+        reason: stopReason === 'max-tokens' ? 'CHILD_OUTPUT_LIMIT' : 'INVALID_STRUCTURED_RESULT' } })
+    }
+  })
+  it('grants temporary reply reads only to the actual root and exact downstream batch references', async () => {
+    const f = await fixture(false), project = ((await f.call('creative_project', {})).value as any).project
+    const taskId = randomUUID(), ref = await f.coordinator.handoffs.put({ rootId: f.agent.id, projectId: project.id, taskId }, { content: 'temporary'.repeat(3000) })
+    expect(await f.call('creative_handoff_read', { refId: ref.refId, taskId })).toMatchObject({ isError: false })
+    expect(await f.call('creative_handoff_read', { refId: ref.refId, taskId: randomUUID() })).toMatchObject({ isError: true })
+    const child = await f.child('story'), binding = f.coordinator.binding(child)
+    const read = () => f.registry.execute({ agent: child, name: 'creative_handoff_read', arguments: { refId: ref.refId, taskId },
+      callId: ToolCallId(randomUUID()), signal: new AbortController().signal })
+    expect(await read()).toMatchObject({ isError: true })
+    f.coordinator.bind(child, { ...binding, handoffRefs: [{ refId: ref.refId, taskId }] })
+    expect(await read()).toMatchObject({ isError: false })
+  })
+  it('bounds an entire parallel execution reply and reuses original operation receipts on replay', async () => {
+    const f = await fixture(), operationId = randomUUID()
+    const args = { operationId, tasks: [0, 1].map(() => ({ operationId: randomUUID(), task: '子清单',
+      commands: [{ tool: 'canvas_create_node', input: { operationId: randomUUID(), revision: 0, kind: 'image-generation', title: '节点', prompt: '' } }] })) }
+    const normalized = (await import('../src/shared/execution')).ParallelExecutionSchema.parse(args)
+    const value = { completed: true, tasks: [{ receipts: '公开执行回执'.repeat(8000) }] }
+    f.coordinator.ledger.remember(`${f.canvasId}:execution-group:${operationId}`, normalized, value)
+    const reply = await f.call('canvas_execute_parallel', args)
+    expect(reply).toMatchObject({ isError: false, value: { completed: true, status: 'stored' } })
+    expect(Buffer.byteLength(JSON.stringify(reply.value))).toBeLessThan(1024)
+    expect(await f.call('canvas_execute_parallel', args)).toMatchObject({ isError: false, value: reply.value })
+    let start: number | null = 0; const pages: string[] = []
+    while (start !== null) {
+      const read = await f.call('creative_handoff_read', { refId: (reply.value as any).refId, taskId: operationId, start })
+      expect(read.isError).toBe(false)
+      const page = (read.value as any); pages.push(page.text); start = page.next
+    }
+    expect(JSON.parse(pages.join(''))).toEqual(value)
+    expect(f.service.store.state(f.canvasId).graph.nodes).toHaveLength(0)
+  })
+  it('makes oversized project catalogs readable with stable references for non-UUID provider call IDs', async () => {
+    const f = await fixture(false)
+    const catalog = { receipts: '实际项目目录'.repeat(3000) }
+    vi.spyOn(f.coordinator.creative, 'summary').mockReturnValue(catalog as any)
+    const readCatalog = () => f.registry.execute({ agent: f.agent, name: 'creative_project',
+      arguments: {}, callId: ToolCallId('call_provider_project_catalog'), signal: new AbortController().signal })
+    const reply = await readCatalog()
+    expect(reply).toMatchObject({ isError: false, value: { status: 'stored' } })
+    const ref = reply.value as any
+    expect(ref.taskId).toMatch(/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-a[a-f0-9]{3}-[a-f0-9]{12}$/)
+    expect(await readCatalog()).toMatchObject({ isError: false, value: ref })
+    let start: number | null = 0; const pages: string[] = []
+    while (start !== null) {
+      const read = await f.call('creative_handoff_read', { refId: ref.refId, taskId: ref.taskId, start })
+      expect(read.isError).toBe(false)
+      const page = read.value as any; pages.push(page.text); start = page.next
+    }
+    expect(JSON.parse(pages.join(''))).toMatchObject(catalog)
+  })
+})
 async function fixture(delegate = true) {
   const dir = await mkdtemp(join(tmpdir(), 'canvas-agent-test-'))
   cleanup.push(() => rm(dir, { recursive: true, force: true }))
@@ -103,6 +237,7 @@ async function fixture(delegate = true) {
     return child
   }
   let writer: Promise<Agent> | undefined
+  const authorizedArtifacts: string[] = []
   // Existing mutation tests now exercise the actual scoped executor tools.
   // rawCall remains available to prove the root cannot bypass delegation.
   const call = async (name: string, args: unknown, signal = new AbortController().signal) => {
@@ -110,13 +245,13 @@ async function fixture(delegate = true) {
     const executor = await (writer ??= child('executor'))
     const control = coordinator.attached(agent)
     const project = coordinator.creative.project(agent.id, await realpath(dir), control.canvasId, 'Agent test'), taskId = randomUUID()
-    coordinator.creative.begin(project.id, taskId, 'executor', {}, 'test operation', [], [])
-    coordinator.bind(executor, { projectId: project.id, taskId, sourceIds: [], artifactIds: [], nodeIds: [], assetIds: [] })
+    coordinator.creative.begin(project.id, taskId, 'executor', {}, 'test operation', [], authorizedArtifacts)
+    coordinator.bind(executor, { projectId: project.id, taskId, sourceIds: [], artifactIds: authorizedArtifacts, nodeIds: [], assetIds: [] })
     const input = EXECUTION_SCHEMAS[name as keyof typeof EXECUTION_SCHEMAS].parse(args)
     coordinator.grantExecution(executor, control, [{ tool: name, input } as ExecutionCommand], true)
     return registry.execute({ name, arguments: args, callId: ToolCallId(randomUUID()), agent: executor, signal })
   }
-  return { ctx, dir, service, coordinator, agent, registry, call, rawCall, child, canvasId: created.id, selectModel, resolveModelInfo, events, contexts, setCwd: (next: string) => { cwd = next } }
+  return { ctx, dir, service, coordinator, agent, registry, call, rawCall, child, authorizedArtifacts, canvasId: created.id, selectModel, resolveModelInfo, events, contexts, setCwd: (next: string) => { cwd = next } }
 }
 async function configureGeneration(f: Awaited<ReturnType<typeof fixture>>, kind: 'image' | 'video' = 'image', apiBase = 'https://api.modellink.online/v1') {
   const model = BUILTIN_MODELS.find((model) => model.kind === kind && model.api_base === apiBase)!
@@ -127,8 +262,133 @@ async function chooseGeneration(f: Awaited<ReturnType<typeof fixture>>, model: {
   const dispose = f.agent.ctx.on('user-questions/request', async (request) => ({ answers: [{
     id: request.questions[0].id, selected: [`${model.name} · ${providerFor(model)!.label}`],
   }] }))
-  try { expect(await f.call('canvas_select_model', { kind: model.kind, ...(change ? { change: true } : {}) })).toMatchObject({ isError: false, value: { approved: true, selection: { modelId: model.id } } }) }
+  try { expect(await f.call('canvas_select_model', { kind: model.kind, ...(model.kind === 'image' ? { imagePurposes: ['other'] } : {}), ...(change ? { change: true } : {}) })).toMatchObject({ isError: false, value: { approved: true, selection: { modelId: model.id } } }) }
   finally { dispose() }
+}
+async function saveScenePlan(f: Awaited<ReturnType<typeof fixture>>) {
+  const scene = scenePlanFixture(), child = await f.child('assets'), artifactId = randomUUID()
+  const saved = await f.registry.execute({ agent: child, name: 'creative_artifact_save',
+    arguments: { artifactId, draft: { ...simpleDraft('套房层级方案'), kind: 'asset-spec' }, scenePlan: scene.plan },
+    callId: ToolCallId(randomUUID()), signal: new AbortController().signal })
+  expect(saved, JSON.stringify(saved)).toMatchObject({ isError: false })
+  f.authorizedArtifacts.push(artifactId)
+  return { ...scene, artifactId, projectId: f.coordinator.binding(child).projectId }
+}
+describe('Scene hierarchy and actual panorama coverage', () => {
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jFZkAAAAASUVORK5CYII=', 'base64')
+  async function readyScene() {
+    const f = await fixture(), model = await configureGeneration(f); await chooseGeneration(f, model)
+    await f.call('canvas_select_model', { kind: 'image', imagePurposes: ['scene-panorama', 'scene-detail'] })
+    const scene = await saveScenePlan(f), nodeId = randomUUID()
+    expect(await f.call('canvas_create_node', { operationId: nodeId, revision: 0, kind: 'image-generation', title: '父场景',
+      prompt: '全景覆盖四周、顶底与接缝', modelId: model.id, imagePurpose: 'scene-panorama',
+      sceneRef: { artifactId: scene.artifactId, sceneId: scene.rootId } })).toMatchObject({ isError: false })
+    return { ...f, ...scene, model, nodeId }
+  }
+  async function result(f: Awaited<ReturnType<typeof readyScene>>, nodeId = f.nodeId) {
+    const state = f.service.store.state(f.canvasId), node = state.graph.nodes.find((node) => node.id === nodeId)!
+    const ids = state.graph.edges.filter((edge) => edge.target === nodeId).map((edge) => edge.assetId), taskId = randomUUID(), assetId = randomUUID()
+    await f.service.store.update(f.canvasId, (state) => {
+      state.tasks.push({ id: taskId, workspaceId: f.canvasId, nodeId, createdAt: Date.now() + 1, updatedAt: Date.now() + 1,
+        status: 'completed', resultIds: [], snapshot: { model: f.model, params: node.params as any, prompt: resolvePrompt(node.prompt.trim(), ids, state.assets), referenceIds: ids } })
+    })
+    const path = f.service.store.stagePath(`${assetId}.media`); await writeFile(path, png)
+    const asset = await f.service.store.publish(f.canvasId, { id: assetId, kind: 'image', nodeId, taskId, filename: '实际父图.png', createdAt: Date.now() },
+      path, { bytes: png.length, mime: 'image/png', fileHash: hashBytes(png) })
+    await f.service.store.update(f.canvasId, (state) => { state.assets.push(asset); state.tasks.find((task) => task.id === taskId)!.resultIds.push(assetId) })
+    return assetId
+  }
+  const childInput = (f: Awaited<ReturnType<typeof readyScene>>, ids: string[] = [], coverageId?: string, sceneId = f.childId) => ({
+    operationId: randomUUID(), revision: f.service.store.state(f.canvasId).graphRevision, kind: 'image-generation',
+    title: '卧室A', prompt: ids.map((id) => `{{asset:${id}}}作为同套房父场景空间和材质依据`).join('\n'), modelId: f.model.id,
+    imagePurpose: sceneId === f.supplementId ? 'scene-detail' : 'scene-panorama',
+    sceneRef: { artifactId: f.artifactId, sceneId, ...(ids.length ? { parentAssetIds: ids } : {}), ...(coverageId ? { parentCoverageId: coverageId } : {}) },
+    references: ids.map((id) => ({ source: f.service.store.state(f.canvasId).assets.find((asset) => asset.id === id)!.nodeId!, assetId: id })),
+  })
+  async function reviewer(f: Awaited<ReturnType<typeof readyScene>>, ids: string[]) {
+    const agent = await f.child('review'), binding = f.coordinator.binding(agent)
+    f.coordinator.bind(agent, { ...binding, artifactIds: [f.artifactId], assetIds: ids })
+    Object.assign(f.ctx.attachments, { saveImage: vi.fn(async ({ data }: { data: Buffer }) => ({
+      attachmentId: randomUUID(), mediaType: 'image/png', name: '真实画面.png', bytes: data.length,
+    })) })
+    const call = (name: string, args: unknown) => f.registry.execute({ agent, name, arguments: args, callId: ToolCallId(randomUUID()), signal: new AbortController().signal })
+    const coverageInput = (missing = false) => ({ artifactId: randomUUID(), draft: { ...simpleDraft(`覆盖检查-${randomUUID()}`, [f.artifactId]), kind: 'review', assetIds: ids },
+      sceneCoverage: { planArtifactId: f.artifactId, sceneId: f.rootId, imageAssetIds: ids,
+        hiddenAreas: f.plan.scenes[0].panorama!.hiddenAreas,
+        checks: Object.fromEntries(PANORAMA_AREAS.map((area) => [area, {
+          status: missing && area === 'ceiling' ? 'missing' : 'covered', assetIds: missing && area === 'ceiling' ? [] : ids,
+          observation: `${area}本批实际画面核对`,
+        }])) } })
+    const nextStep = () => f.ctx.serial(scopeTarget(agent, agent), 'agent/pre-step',
+      { agent, messages: [], signal: new AbortController().signal }, async () => ({}))
+    return { agent, call, coverageInput, nextStep }
+  }
+  it('does not create child panoramas before real parent output, or accept unrelated generated images', async () => {
+    const f = await readyScene()
+    expect(await f.call('canvas_create_node', childInput(f))).toMatchObject({ isError: true })
+    expect(f.service.store.state(f.canvasId).graph.nodes).toHaveLength(1)
+    const good = await result(f)
+    await f.service.store.update(f.canvasId, (state) => { state.graph.nodes[0].prompt = '用户另改过的画面'; state.graphRevision++ })
+    const unrelated = await result(f)
+    expect(await f.call('canvas_create_node', childInput(f, [unrelated], randomUUID()))).toMatchObject({ isError: true })
+    const supplement = await f.call('canvas_create_node', childInput(f, [good], undefined, f.supplementId))
+    expect(supplement, JSON.stringify(supplement)).toMatchObject({ isError: false })
+    expect(f.service.store.state(f.canvasId).tasks).toHaveLength(2)
+  })
+  it('requires images in a previous model step and all seven checks, then derives with frozen original references', async () => {
+    const f = await readyScene(), assetId = await result(f), r = await reviewer(f, [assetId])
+    const incomplete = r.coverageInput(true)
+    expect(await r.call('creative_artifact_save', incomplete)).toMatchObject({ isError: true })
+    expect(await r.call('canvas_view_image', { assetId })).toMatchObject({ isError: false })
+    expect(await r.call('creative_artifact_save', incomplete)).toMatchObject({ isError: true })
+    await r.nextStep()
+    expect(await r.call('creative_artifact_save', incomplete)).toMatchObject({ isError: false, value: { artifact: { coverageComplete: false, status: 'draft' } } })
+    f.authorizedArtifacts.push(incomplete.artifactId)
+    expect(await f.call('canvas_create_node', childInput(f, [assetId], incomplete.artifactId))).toMatchObject({ isError: true })
+    const supplementInput = childInput(f, [assetId], undefined, f.supplementId)
+    expect(await f.call('canvas_create_node', supplementInput)).toMatchObject({ isError: false })
+    const supplementId = await result(f, supplementInput.operationId), r2 = await reviewer(f, [assetId, supplementId])
+    for (const id of [assetId, supplementId]) expect(await r2.call('canvas_view_image', { assetId: id })).toMatchObject({ isError: false })
+    await r2.nextStep()
+    const complete = r2.coverageInput()
+    expect(await r2.call('creative_artifact_save', complete)).toMatchObject({ isError: false, value: { artifact: { coverageComplete: true, status: 'draft' } } })
+    f.authorizedArtifacts.push(complete.artifactId)
+    expect(await f.call('canvas_create_node', childInput(f, [supplementId], complete.artifactId))).toMatchObject({ isError: true })
+    const input = childInput(f, [assetId, supplementId], complete.artifactId)
+    expect(await f.call('canvas_create_node', input)).toMatchObject({ isError: false })
+    const state = f.service.store.state(f.canvasId), node = state.graph.nodes.find((node) => node.id === input.operationId)!
+    expect(f.service.store.listModels().find((model) => model.id === f.model.id)!.capabilities.sizePresets!.find((preset) => preset.size === node.params!.size)?.ratio).toBe('21:9')
+    expect(state.graph.edges.filter((edge) => edge.target === node.id).map((edge) => edge.assetId)).toEqual([assetId, supplementId])
+    expect(node).not.toHaveProperty('sceneRef')
+    const page = await f.call('creative_artifact_read', { artifactId: complete.artifactId, sceneStart: 0 })
+    expect(Buffer.byteLength(JSON.stringify(page.value))).toBeLessThanOrEqual(8192)
+    const stored = f.coordinator.creative.artifact(f.projectId, complete.artifactId)
+    expect(stored.sceneEvidence?.images).toEqual([assetId, supplementId].map((assetId) => ({ assetId, sha256: hashBytes(png) })))
+    const reloaded = new AgentScenes(f.dir, f.service, f.coordinator.creative); await reloaded.init()
+    Object.assign(f.coordinator, { scenes: reloaded })
+    expect(await f.call('canvas_update_node', { operationId: randomUUID(), revision: state.graphRevision, nodeId: node.id, patch: { params: { size: '1024x1024', n: 1 } } })).toMatchObject({ isError: true })
+    f.coordinator.creative.decide(f.projectId, complete.artifactId, 'rejected', '顶部仍然不完整')
+    expect(await f.call('canvas_handoff_generation', { operationId: randomUUID(), revision: state.graphRevision, nodeIds: [node.id] })).toMatchObject({ isError: true })
+  })
+  it('refuses changed original plan files and missing execution artifact authority', async () => {
+    const f = await readyScene(), assetId = await result(f)
+    f.authorizedArtifacts.splice(0)
+    expect(await f.call('canvas_create_node', childInput(f, [assetId], undefined, f.supplementId))).toMatchObject({ isError: true })
+    f.authorizedArtifacts.push(f.artifactId)
+    const plan = f.coordinator.creative.artifact(f.projectId, f.artifactId)
+    await writeFile(plan.file.path, '被手动替换的原文件')
+    expect(await f.call('canvas_create_node', childInput(f, [assetId], undefined, f.supplementId))).toMatchObject({ isError: true })
+    expect(f.service.store.state(f.canvasId).graph.nodes).toHaveLength(1)
+  })
+})
+/** Native next turn, called only where a test deliberately advances or revises a completed stage. */
+async function stageUserReply(f: Awaited<ReturnType<typeof fixture>>, text = '继续', action: 'continue' | 'revise' | 'stop' = 'continue', artifactIds: string[] = []) {
+  await f.coordinator.stages.yieldRoot(f.agent)
+  const stage = f.coordinator.stages.current(f.agent.id)!, id = `stage-user-${randomUUID()}`
+  f.events.push({ seq: Math.max(stage.finishedSeq, ...f.events.map((e, i) => e.seq ?? i)) + 1,
+    type: 'user/message', data: { id, source: { kind: 'user' }, content: [{ type: 'text', text }] } })
+  await f.ctx.serial(scopeTarget(f.agent, f.agent), 'agent/pre-step',
+    { agent: f.agent, messages: [f.events.at(-1).data], signal: new AbortController().signal }, async () => ({}))
 }
 
 describe('Main Agent exact task diagnosis authority', () => {
@@ -255,8 +515,8 @@ describe('Three-layer Agent skills and capabilities', () => {
     expect(get).not.toHaveBeenCalled()
     expect(f.contexts.find((entry) => entry.name === 'canvas:skills').text({ agent: f.agent })).toBe('')
   })
-  it('mounts all 36 skills once and requires governance for unknown roles and cross-role task choices', async () => {
-    expect(PACKAGED_SKILLS.size).toBe(36)
+  it('mounts all 37 skills once and requires governance for unknown roles and cross-role task choices', async () => {
+    expect(PACKAGED_SKILLS.size).toBe(37)
     expect(new Set(Object.values(AGENT_CAPABILITIES).flatMap((policy) => policy.skills))).toEqual(new Set(PACKAGED_SKILLS.keys()))
     const f = await fixture()
     const spawn = vi.fn(); Object.assign(f.ctx.subagents, { startActivation: spawn })
@@ -394,12 +654,87 @@ describe('Three-layer Agent skills and capabilities', () => {
     Object.assign(f.ctx.subagents, { startActivation: spawn })
     const args = { operationId, role: 'shots', task: '本批只制定导演意图', skillNames: ['canvas-director-intent'] }
     const result = await f.call('canvas_specialist', args)
-    expect(result).toMatchObject({ isError: false, value: { artifactId, taskId: operationId, status: 'draft' } })
+    expect(result, JSON.stringify(result)).toMatchObject({ isError: false, value: { artifactId, taskId: operationId, status: 'draft' } })
     expect(await f.call('canvas_specialist', args)).toMatchObject({ isError: false, value: result.value })
     expect(spawn).toHaveBeenCalledTimes(1)
   })
 })
 describe('Model-first creative planning and family prompt methods', () => {
+  it('does not prepare a scene detail without a real image reference or pass image purpose into a video choice', async () => {
+    const f = await fixture(), model = await configureGeneration(f); await chooseGeneration(f, model)
+    expect(await f.call('canvas_select_model', { kind: 'image', imagePurposes: ['scene-detail'] })).toMatchObject({ value: { reused: true } })
+    const before = await f.service.store.snapshot(f.canvasId)
+    expect(await f.call('canvas_create_node', { operationId: randomUUID(), revision: 0, kind: 'image-generation',
+      imagePurpose: 'scene-detail', title: '柜台细节', prompt: '参考全景', modelId: model.id })).toMatchObject({ isError: true })
+    expect(await f.service.store.snapshot(f.canvasId)).toEqual(before)
+    expect(await f.call('canvas_select_model', { kind: 'video', imagePurposes: ['scene-panorama'] })).toMatchObject({ isError: true })
+  })
+  it('filters native asset choices by all required ratios and does not reuse an incompatible old model', async () => {
+    const f = await fixture(false), narrow = await configureGeneration(f)
+    const other = BUILTIN_MODELS.find((item) => item.protocol === 'gemini-image')!
+    await f.service.store.saveModel({ ...other, api_key: 'fixture-other-key' })
+    const real = f.service.store.listModels(), skinny = { ...real.find((item) => item.id === narrow.id)!,
+      capabilities: { ...real.find((item) => item.id === narrow.id)!.capabilities, sizes: ['1024x1024', '1280x720'], sizePresets: [
+        { size: '1280x720', ratio: '16:9', resolution: '1K', width: 1280, height: 720 },
+      ] } }
+    vi.spyOn(f.service.store, 'listModels').mockReturnValue(real.map((item) => item.id === narrow.id ? skinny : item))
+    await chooseGeneration(f, skinny)
+    const answer = vi.fn(async (request: AskUserQuestionRequest) => ({ answers: [{
+      id: request.questions[0].id, selected: [request.questions[0].options[0].label],
+    }] }))
+    f.agent.ctx.on('user-questions/request', answer)
+    const result = await f.call('canvas_select_model', { kind: 'image', imagePurposes: ['character-multiview', 'scene-panorama'] })
+    expect(result).toMatchObject({ isError: false, value: { reused: false, selection: { modelId: other.id } } })
+    expect(answer.mock.calls[0][0].questions[0].options).toHaveLength(1)
+    expect(answer.mock.calls[0][0].questions[0].options[0].description).toContain('16:9 / 21:9')
+    expect(f.coordinator.generationModels.pin(f.agent, 'image').imageRequirements).toHaveLength(2)
+    expect(await f.call('canvas_select_model', { kind: 'image', imagePurposes: ['character-multiview', 'scene-panorama'] }))
+      .toMatchObject({ value: { reused: true } })
+    expect(answer).toHaveBeenCalledTimes(1)
+    expect(f.coordinator.session(f.agent.id).canvas).toBeNull()
+  })
+  it('requires classified asset specs and injects current scene requirements without expanding child tools', async () => {
+    const f = await fixture(); f.coordinator.setRoute(f.agent, { provider: 'fixture', model: 'vision' })
+    const model = await configureGeneration(f); await chooseGeneration(f, model)
+    const spawn = vi.fn(async (spec: any) => {
+      const child = await f.child('assets', spec.childId)
+      expect(f.coordinator.binding(child).planningModels?.[0].imageRequirements)
+        .toEqual([{ purpose: 'scene-panorama', aspectRatio: '21:9' }])
+      expect(f.registry.get('canvas_select_model', child)).toBeUndefined()
+      return { childId: child.id, result: Promise.resolve({ stopReason: 'completed', structured: simpleDraft('全景覆盖规格') }),
+        dispose: async () => f.coordinator.unregister(child) }
+    })
+    Object.assign(f.ctx.subagents, { startActivation: spawn })
+    const task = { role: 'assets', task: '场景规格', skillNames: ['canvas-asset-generation-spec'] }
+    expect(await f.call('canvas_specialist', { ...task, operationId: randomUUID() })).toMatchObject({ isError: true })
+    expect(await f.call('canvas_specialist', { ...task, operationId: randomUUID(), imagePurposes: ['scene-panorama'] })).toMatchObject({ isError: true })
+    expect(spawn).not.toHaveBeenCalled()
+    expect((await f.call('creative_project', {})).value.runs).toHaveLength(0)
+    expect(await f.call('canvas_select_model', { kind: 'image', imagePurposes: ['scene-panorama'] })).toMatchObject({ value: { reused: true } })
+    expect(await f.call('canvas_specialist', { ...task, operationId: randomUUID(), imagePurposes: ['scene-panorama'] })).toMatchObject({ isError: false })
+    expect(spawn).toHaveBeenCalledTimes(1)
+    expect(await f.call('canvas_specialist', { role: 'shots', task: '自动继续', operationId: randomUUID() })).toMatchObject({ isError: true })
+  })
+  it.each(['character-multiview', 'prop-multiview', 'scene-panorama'] as const)('sets %s real default size and rejects omitted or downgraded later intent', async (imagePurpose) => {
+    const f = await fixture(), model = await configureGeneration(f); await chooseGeneration(f, model)
+    expect(await f.call('canvas_select_model', { kind: 'image', imagePurposes: [imagePurpose] })).toMatchObject({ value: { reused: true } })
+    const id = randomUUID(), base = { operationId: id, revision: 0, kind: 'image-generation', title: '资产参考', prompt: '按已定视图准备', modelId: model.id }
+    expect(await f.call('canvas_create_node', { ...base, operationId: randomUUID() })).toMatchObject({ isError: true })
+    expect(await f.call('canvas_create_node', { ...base, operationId: randomUUID(), imagePurpose: 'other' })).toMatchObject({ isError: true })
+    expect(await f.call('canvas_create_node', { ...base, operationId: randomUUID(), imagePurpose, params: { size: '1024x1024', n: 1 } })).toMatchObject({ isError: true })
+    expect(f.service.store.state(f.canvasId).graph.nodes).toHaveLength(0)
+    const scene = imagePurpose === 'scene-panorama' ? await saveScenePlan(f) : undefined
+    const created = await f.call('canvas_create_node', { ...base, imagePurpose, ...(scene ? { sceneRef: { artifactId: scene.artifactId, sceneId: scene.rootId } } : {}) })
+    expect(created, JSON.stringify(created)).toMatchObject({ isError: false })
+    const node = f.service.store.state(f.canvasId).graph.nodes[0], publicModel = f.service.store.listModels().find((item) => item.id === model.id)!
+    const ratio = imagePurpose === 'scene-panorama' ? '21:9' : '16:9'
+    expect(publicModel.capabilities.sizePresets!.find((item) => item.size === node.params!.size)?.ratio).toBe(ratio)
+    expect(node).not.toHaveProperty('imagePurpose')
+    expect(await f.call('canvas_update_node', { operationId: randomUUID(), revision: 1, nodeId: node.id, patch: { params: { size: '1024x1024', n: 1 } } })).toMatchObject({ isError: true })
+    expect(await f.call('canvas_update_node', { operationId: randomUUID(), revision: 1, nodeId: node.id, imagePurpose: 'other', patch: { prompt: '换用途' } })).toMatchObject({ isError: true })
+    expect(await f.call('canvas_update_node', { operationId: randomUUID(), revision: 1, nodeId: node.id, patch: { position: { x: 10, y: 20 } } })).toMatchObject({ isError: false })
+    expect(f.service.store.state(f.canvasId).tasks).toHaveLength(0)
+  })
   it('requires live selections before formal tasks without creating a run or changing the graph', async () => {
     const f = await fixture(), spawn = vi.fn()
     Object.assign(f.ctx.subagents, { startActivation: spawn })
@@ -459,7 +794,7 @@ describe('Model-first creative planning and family prompt methods', () => {
     })
     Object.assign(f.ctx.subagents, { startActivation: spawn })
     const args = { operationId: randomUUID(), role, task: '按当前模型编写正式规格',
-      ...(role === 'assets' ? { skillNames: ['canvas-asset-generation-spec'] } : {}) }
+      ...(role === 'assets' ? { skillNames: ['canvas-asset-generation-spec'], imagePurposes: ['other'] } : {}) }
     const result = await f.call('canvas_specialist', args)
     expect(result).toMatchObject({ isError: false, value: { planningModels: [{ modelId: model.id }] } })
     expect(await f.call('canvas_specialist', args)).toMatchObject({ isError: false, value: result.value })
@@ -842,13 +1177,15 @@ describe('Creative project sources and scoped delegation', () => {
       })()
       return { childId: child.id, result, dispose: async () => { f.coordinator.unregister(child) } }
     } })
-    expect(await f.call('canvas_specialist', { operationId: taskId, role: 'assets', task: '按单元分析；未读取部分保持待分析', sourceIds: [first.id] })).toMatchObject({ isError: true })
+    expect(await f.call('canvas_specialist', { operationId: taskId, role: 'assets', task: '按单元分析；未读取部分保持待分析', sourceIds: [first.id] })).toMatchObject({
+      isError: false, value: { completed: false, reason: 'CHILD_OUTPUT_LIMIT', stopReason: 'max-tokens', artifactOutputIds: [artifactId] } })
     const project = (await f.call('creative_project', {})).value as any
     expect(project.runs.find((r: any) => r.id === taskId)).toMatchObject({ state: 'blocked', artifactOutputIds: [artifactId], readRanges: [{ sourceId: first.id, start: 0, end: 12 }] })
     expect(project.artifacts[0]).toMatchObject({ id: artifactId, status: 'draft' })
     expect(f.coordinator.collaboration.task(f.agent.id, taskId)).toMatchObject({ state: 'blocked', artifactRefs: [{ id: artifactId, status: 'draft' }] })
     expect(JSON.stringify(requests[0].request.prompt)).not.toContain('第一单元正文')
-    expect(await f.call('canvas_specialist', { operationId: taskId, role: 'assets', task: '按单元分析；未读取部分保持待分析', sourceIds: [first.id] })).toMatchObject({ isError: true })
+    expect(await f.call('canvas_specialist', { operationId: taskId, role: 'assets', task: '按单元分析；未读取部分保持待分析', sourceIds: [first.id] })).toMatchObject({
+      isError: false, value: { completed: false, reason: 'CHILD_OUTPUT_LIMIT' } })
     expect(requests).toHaveLength(1)
     expect(requests[0]).toMatchObject({ label: '视觉资产', request: { agentPreset: 'canvas-assets' } })
     const reloaded = new CreativeProjects(f.dir); await reloaded.init()
@@ -865,7 +1202,8 @@ describe('Creative project sources and scoped delegation', () => {
       })()
       return { childId: child.id, result, dispose: async () => { f.coordinator.unregister(child) } }
     } })
-    const nextArgs = { operationId: randomUUID(), role: 'assets', task: '从已读12处继续，复用上一单元成果', sourceIds: [first.id], artifactIds: [artifactId] }
+    const nextArgs = { operationId: randomUUID(), continuationTaskId: taskId, role: 'assets', task: '继续剩余部分', sourceIds: [first.id], artifactIds: [artifactId] }
+    await stageUserReply(f)
     const completed = await f.call('canvas_specialist', nextArgs)
     expect(completed).toMatchObject({ isError: false, value: { taskId: nextArgs.operationId, status: 'draft', baseRevision: null } })
     const finalArtifactId = (completed.value as any).artifactId
@@ -904,7 +1242,7 @@ describe('Creative project sources and scoped delegation', () => {
         const receipt = await call('creative_artifact_save', { artifactId, draft: { ...simpleDraft('最终分镜'), content: '第二版最终内容' }, sources })
         expect(receipt).toMatchObject({ isError: false })
         saved = (receipt.value as any).artifact
-        expect(await f.call('creative_artifact_decide', { artifactId, status: 'approved', userDecision: '用户确认此版' })).toMatchObject({ isError: false })
+        expect(await f.call('creative_artifact_decide', { artifactId, status: 'approved', userDecision: '用户确认此版' })).toMatchObject({ isError: true })
         saved = f.coordinator.creative.artifact(saved.projectId, artifactId)
         initialStat = await stat(saved.file.path)
         return { stopReason: 'completed', structured: { result: { artifactId, summary: '交接已保存的第二版' } } }
@@ -915,11 +1253,14 @@ describe('Creative project sources and scoped delegation', () => {
     const args = { operationId: taskId, role: 'assets', task: '保存并交接最终成果', sourceIds: [source.id] }
     const receipt = await f.call('canvas_specialist', args)
     expect(receipt).toMatchObject({ isError: false, value: {
-      taskId, artifactId, version: 2, status: 'approved', sources, file: saved.file, draft: saved.draft, needsReview: false,
+      taskId, artifactId, version: 2, status: 'draft', sources, file: saved.file, title: saved.draft.title, needsReview: false,
     } })
     expect((receipt.value as any).artifactOutputIds).toHaveLength(2)
     expect(await f.call('canvas_specialist', args)).toMatchObject({ isError: false, value: receipt.value })
     expect(spawn).toHaveBeenCalledTimes(1)
+    await stageUserReply(f, '确认')
+    expect(await f.call('creative_artifact_decide', { artifactId, status: 'approved', userDecision: '确认' })).toMatchObject({ isError: false })
+    saved = f.coordinator.creative.artifact(saved.projectId, artifactId)
     const finalStat = await stat(saved.file.path)
     expect([finalStat.ino, finalStat.mtimeMs, finalStat.size]).toEqual([initialStat.ino, initialStat.mtimeMs, initialStat.size])
     const reloaded = new CreativeProjects(f.dir); await reloaded.init()
@@ -947,7 +1288,8 @@ describe('Creative project sources and scoped delegation', () => {
     Object.assign(f.ctx.subagents, { startActivation: spawn })
     const args = { operationId: taskId, role: 'assets', task: '兼容旧批次成果' }
     const completed = await f.call('canvas_specialist', args)
-    expect(completed).toMatchObject({ isError: false, value: { taskId, draft: final } })
+    expect(completed).toMatchObject({ isError: false, value: { taskId, title: final.title, kind: final.kind } })
+    expect((completed.value as any).draft).toBeUndefined()
     const value = completed.value as any
     if (shape === 'changed') {
       expect(value.artifactId).not.toBe(taskId)
@@ -1187,6 +1529,7 @@ describe('Creative project sources and scoped delegation', () => {
     const args = { operationId: randomUUID(), task: '历史批次', commands, allowTts: false, artifactIds: [] }
     const key = `${project.id}:execution-batch:${args.operationId}`, oldValue = { completed: false, receipts: [], taskId: args.operationId }
     f.coordinator.ledger.remember(key, args, oldValue)
+    await stageUserReply(f)
     expect(await f.rawCall('canvas_execute', args)).toMatchObject({ isError: false, value: oldValue })
     const interrupted = { ...args, operationId: randomUUID() }
     f.coordinator.ledger.remember(`${project.id}:execution-batch:${interrupted.operationId}:started`, interrupted, { started: true })
@@ -1978,53 +2321,55 @@ describe('Submitted # references', () => {
     await expect(f.coordinator.chatReferences.resolve(f.agent.id, ref, signal)).rejects.toThrow('画布已移除')
   })
 })
-describe('Native canvas plan reviews', () => {
+describe('Stage plan review and original artifact cards', () => {
   it('can review before binding a canvas and does not prepare a project as a side effect', async () => {
     const f = await fixture(false), before = await f.service.store.catalog()
-    f.agent.ctx.on('user-questions/request', async (request) => ({ answers: [{ id: request.questions[0].id, selected: ['确认方案'] }] }))
-    expect(await f.call('canvas_review_plan', { plan: '先讨论方向' })).toMatchObject({ isError: false, value: { approved: true } })
+    const answerer = vi.fn(async () => ({ answers: [] })); f.agent.ctx.on('user-questions/request', answerer)
+    expect(await f.call('canvas_review_plan', { plan: '先讨论方向' })).toMatchObject({ isError: false, value: { approved: false, status: 'awaiting-user' } })
+    expect(answerer).not.toHaveBeenCalled()
     expect(f.coordinator.session(f.agent.id).canvas).toBeNull()
     expect(await f.service.store.catalog()).toEqual(before)
   })
-  it('rejects an unbound review when the user binds a canvas during the wait', async () => {
+  it('rejects workspace changes while saving without asking a blocking question', async () => {
     const f = await fixture(false)
-    f.agent.ctx.on('user-questions/request', async (request) => {
-      await f.coordinator.delegate(f.canvasId, f.agent.id, 0)
-      return { answers: [{ id: request.questions[0].id, selected: ['确认方案'] }] }
-    })
+    const ensure = f.ctx.workingDirectory.ensure
+    let count = 0
+    f.ctx.workingDirectory.ensure = async (...args) => {
+      if (++count === 4) f.setCwd(join(f.dir, 'not-a-workspace'))
+      return ensure(...args)
+    }
     expect(await f.call('canvas_review_plan', { plan: '旧讨论方案' })).toMatchObject({ isError: true })
   })
-  it('passes full Markdown, exact root identity, cancellation and logged call identity to the native answerer without generating', async () => {
+  it('saves full Markdown once, blocks advancement and opens the original file with exact root and operation scope', async () => {
     const f = await fixture(), signal = new AbortController().signal
-    let request!: AskUserQuestionRequest
-    f.agent.ctx.on('user-questions/request', async (value) => {
-      request = value
-      return { answers: [{ id: value.questions[0].id, selected: ['确认方案'] }] }
-    })
     const before = await f.service.store.snapshot(f.canvasId)
-    const result = await f.call('canvas_review_plan', { plan: '# 分镜\n\n| 镜头 | 时长 |\n| --- | --- |\n| 开场 | 5秒 |', title: '广告方案' }, signal)
-    expect(result).toMatchObject({ isError: false, value: { approved: true } })
-    expect(request.agent).toBe(f.agent)
-    expect(request.signal).toBe(signal)
-    expect(request.wait?.callId).toBeTruthy()
-    expect(request.questions).toEqual([expect.objectContaining({
-      header: '广告方案', detail: '# 分镜\n\n| 镜头 | 时长 |\n| --- | --- |\n| 开场 | 5秒 |', multiSelect: false,
-      intent: { kind: 'plan-review', approve: '确认方案' },
-      options: [expect.objectContaining({ label: '确认方案' }), expect.objectContaining({ label: '需要修改' })],
-    })])
+    const plan = '# 分镜\n\n| 镜头 | 时长 |\n| --- | --- |\n| 开场 | 5秒 |'
+    const result = await f.call('canvas_review_plan', { plan, title: '广告方案' }, signal)
+    expect(result).toMatchObject({ isError: false, value: { approved: false, status: 'awaiting-user' } })
+    expect(await readFile((result.value as any).file.path, 'utf8')).toBe(plan)
+    const stage = f.coordinator.stages.current(f.agent.id)!, operationId = stage.operations[0].id, item = stage.items[0]
+    const card = await f.service.handle(new Request(`http://localhost/api/canvas/v2/agent-stage?sessionId=${f.agent.id}&operationId=${operationId}`))
+    expect(await card.json()).toMatchObject({ status: 'awaiting-user', items: [{ title: '广告方案' }] })
+    const address = await f.coordinator.openStage(f.agent.id, operationId, item.id, signal)
+    expect(address.address).toContain(`dsh-resource://file/session/${f.agent.id}/`)
+    expect(await f.rawCall('ask_user_question', {})).toMatchObject({ isError: true })
+    expect(await f.call('canvas_specialist', { operationId: randomUUID(), role: 'story', task: '下一阶段' })).toMatchObject({ isError: true })
+    await expect(f.coordinator.openStage('another-session', operationId, item.id, signal)).rejects.toMatchObject({ code: 'CREATIVE_STAGE_SCOPE' })
     expect(await f.service.store.snapshot(f.canvasId)).toEqual(before)
     const child = await f.child()
     expect(f.registry.get('canvas_review_plan', child)).toBeUndefined()
+    await writeFile(item.file!.path, '文件被改了')
+    await expect(f.coordinator.openStage(f.agent.id, operationId, item.id, signal)).rejects.toMatchObject({ code: 'FILE_COLLISION' })
   })
-  it.each([
-    { selected: ['需要修改'] },
-    { selected: [], custom: '换个开场' },
-    { selected: ['确认方案'], custom: '但先别生成' },
-    { selected: ['确认方案', '需要修改'] },
-  ])('does not interpret decline or mixed/free-text feedback as approval: %j', async (answer) => {
+  it.each(['改吧，继续', '如果没问题就继续', '确认，但是先别继续', '还没看', '不要继续'])('accepts native feedback without consent matching or automatic approval: %s', async (text) => {
     const f = await fixture()
-    f.agent.ctx.on('user-questions/request', async (value) => ({ answers: [{ id: value.questions[0].id, ...answer }] }))
-    expect(await f.call('canvas_review_plan', { plan: '待审方案' })).toMatchObject({ isError: false, value: { approved: false, answers: [{ ...answer }] } })
+    await f.call('canvas_review_plan', { plan: '待审方案' })
+    const stage = f.coordinator.stages.current(f.agent.id)!
+    await stageUserReply(f, text)
+    expect(f.coordinator.stages.current(f.agent.id)!.status).toBe('continued')
+    expect(f.coordinator.stages.card(f.agent.id, stage.operations[0].id).items[0]).not.toHaveProperty('approved')
+    await writeFile(stage.items[0].file!.path, '文件被改了')
+    expect(await f.rawCall('creative_stage_reply', { stageId: randomUUID(), userMessageId: 'obsolete-message', action: 'continue' })).toMatchObject({ isError: false, value: { deprecated: true } })
   })
   it('rejects blank/oversized plans before opening the native card', async () => {
     const f = await fixture(), answerer = vi.fn(async () => ({ answers: [] }))
@@ -2033,21 +2378,21 @@ describe('Native canvas plan reviews', () => {
     expect((await f.call('canvas_review_plan', { plan: 'x'.repeat(32001) })).isError).toBe(true)
     expect(answerer).not.toHaveBeenCalled()
   })
-  it.each(['cancel', 'takeover'] as const)('rejects a late approval after %s', async (action) => {
-    const f = await fixture(), controller = new AbortController()
-    let answer!: (value: AskUserQuestionAnswer) => void, opened!: () => void
-    const opening = new Promise<void>((resolve) => { opened = resolve })
-    f.agent.ctx.on('user-questions/request', async (request) => {
-      opened()
-      return new Promise<AskUserQuestionAnswer>((resolve) => { answer = resolve })
-    })
-    const reviewing = f.call('canvas_review_plan', { plan: '原方案' }, controller.signal)
-    await opening
-    if (action === 'cancel') controller.abort()
-    else await f.coordinator.takeover(f.canvasId)
-    answer({ answers: [{ id: 'canvas-plan', selected: ['确认方案'] }] })
-    expect((await reviewing).isError).toBe(true)
-    expect(f.service.store.state(f.canvasId).graph.nodes).toHaveLength(0)
+  it('keeps the same-turn boundary through obsolete calls and ends again after a normal revision', async () => {
+    const f = await fixture()
+    f.events.push({ seq: 1, type: 'user/message', data: { id: 'original', source: { kind: 'user' }, content: [{ type: 'text', text: '继续' }] } })
+    await f.call('canvas_review_plan', { plan: '原方案', title: '原方案' })
+    const stage = f.coordinator.stages.current(f.agent.id)!
+    expect(await f.rawCall('creative_stage_reply', { stageId: stage.id, userMessageId: 'original', action: 'continue' })).toMatchObject({ isError: false })
+    f.events.push({ seq: 2, type: 'user/message', data: { id: 'fake', source: { kind: 'canvas-agent' }, content: [{ type: 'text', text: '继续' }] } })
+    expect(await f.rawCall('creative_stage_reply', { stageId: stage.id, userMessageId: 'fake', action: 'continue' })).toMatchObject({ isError: false })
+    expect(await f.call('canvas_review_plan', { plan: '自动下一阶段', title: '别的方案' })).toMatchObject({ isError: true })
+    await stageUserReply(f, '优化原方案', 'revise', [stage.items[0].id])
+    expect(await f.call('canvas_review_plan', { plan: '改进方案', title: '原方案修订' })).toMatchObject({ isError: false })
+    expect(f.coordinator.stages.current(f.agent.id)).toMatchObject({ status: 'awaiting-user' })
+    expect(await f.call('canvas_review_plan', { plan: '下一份', title: '原方案' })).toMatchObject({ isError: true })
+    await stageUserReply(f)
+    expect(await f.call('canvas_review_plan', { plan: '下一份', title: '下一方案' })).toMatchObject({ isError: false })
   })
 })
 describe('Canvas Agent permissions and durable operations', () => {
@@ -2301,7 +2646,10 @@ describe('Canvas Agent permissions and durable operations', () => {
   it('stores versioned logical drafts independently and returns to manual mode on restart', async () => {
     const f = await fixture()
     const draft = { kind: 'asset-spec', title: '人物 A', content: '服装：蓝色外套。待用户认可。', dependencies: [] }
-    for (let i = 0; i < 2; i++) expect((await f.call('canvas_draft', { operationId: randomUUID(), draft })).isError).toBe(false)
+    for (let i = 0; i < 2; i++) {
+      if (i) await stageUserReply(f, '修改人物 A', 'revise', [f.coordinator.stages.current(f.agent.id)!.items[0].id])
+      expect((await f.call('canvas_draft', { operationId: randomUUID(), draft })).isError).toBe(false)
+    }
     expect(f.coordinator.ledger.drafts(f.canvasId).map((d) => d.version)).toEqual([1, 2])
     expect((await stat(join(f.dir, 'agent-ledger.json'))).mode & 0o777).toBe(0o600)
     const { AgentLedger } = await import('../src/host/agent/ledger')

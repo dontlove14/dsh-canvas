@@ -39,6 +39,7 @@ import { AgentSpaceGate, AgentSpaceGateOverlay, installAgentSpacePresetGate } fr
 import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
 import { TaskAgentContext, TaskAgentNavigation, type TaskAgent } from './taskAgent'
 import { installChatTaskDiagnosis } from './chatTaskDiagnosis'
+import { installChatArtifacts } from './chatArtifacts'
 
 declare module '@deepseek-ai/dsh-client-ui-sidebar-right/client' {
   interface SidebarRightTabParamsMap { 'dsh-canvas': { canvasId?: string; nodeId?: string } }
@@ -98,16 +99,20 @@ export function apply(ctx: Context): void {
   }))
   const api = new CanvasApi()
   installChatTaskDiagnosis(ctx)
+  installChatArtifacts(ctx, api)
   installChatAudio(ctx, api, (props) => <HarnessUiProvider components={components}><ChatAudioCard {...props} /></HarnessUiProvider>)
   let taskNavigation: TaskAgentNavigation | undefined
   const face: Face = { api, presentation: new CanvasPresentationClient(), collaboration: new CollaborationClient(api),
     taskAgent: { ask: (target, close, signal) => taskNavigation?.ask(target, close, signal) ?? Promise.reject(new Error('诊断对话正在准备，请稍后再试。')) } }
-  const spaceResources = new AgentSpaceResources(api), spaceGate = new AgentSpaceGate(spaceResources)
+  const spaceResources = new AgentSpaceResources(api)
+  // ADR-0114: keep the office implementation, but suspend its page mounts and preparation gate.
+  // const spaceGate = new AgentSpaceGate(spaceResources)
   ctx.inject(['sessions', 'uiWorkspace', 'workspaces', 'conversation'], (scope) => {
     taskNavigation = new TaskAgentNavigation(api, scope.sessions, ctx.layout, scope.uiWorkspace, scope.workspaces, scope.conversation,
-      (signal) => spaceGate.prepareAuthorized(signal))
+      async (signal) => { signal.throwIfAborted(); return true })
     scope.effect(() => () => { taskNavigation?.dispose(); taskNavigation = undefined })
   })
+  /*
   ctx.effect(() => {
     const element = document.createElement('div')
     element.dataset.dcAgentSpaceGate = ''; document.body.append(element)
@@ -119,12 +124,14 @@ export function apply(ctx: Context): void {
     entries: (key) => ctx.slots.entries(key as Parameters<typeof ctx.slots.entries>[0]),
     onMutate: (listener) => ctx.on('slots/changed', listener),
   }, spaceGate))
+  */
+  ctx.effect(() => () => spaceResources.dispose())
   ctx.effect(() => () => face.collaboration.close())
   ctx.inject(['sidebarRight', 'connection', 'sessions'], (scope) => {
     installCollaborationDispatch(scope, { client: face.collaboration, locate: (canvasId, nodeId) => openCanvasTab(scope.sidebarRight, canvasId, nodeId) }, (props) =>
-      <HarnessUiProvider components={components}><DispatchCard {...props} resources={spaceResources} /></HarnessUiProvider>, (props) =>
+      <HarnessUiProvider components={components}><DispatchCard {...props} resources={spaceResources} /></HarnessUiProvider> /*, (props) =>
       <HarnessUiProvider components={components}><CollaborationLauncher {...props} resources={spaceResources} gate={spaceGate}
-        getBinding={(id) => scope.sessions.binding(id as Parameters<typeof scope.sessions.binding>[0])} /></HarnessUiProvider>)
+        getBinding={(id) => scope.sessions.binding(id as Parameters<typeof scope.sessions.binding>[0])} /></HarnessUiProvider> */)
     scope.effect(() => scope.on('connection/reset', () => face.collaboration.reset()))
   })
   ctx.inject(['inputTriggers', 'sessions'], (scope) => {

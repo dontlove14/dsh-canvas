@@ -38,6 +38,7 @@ export interface CanvasConfig {
   maxMediaBytes: number; maxReferenceBytes: number; maxConcurrentAgents?: number
 }
 export const routeDefinitions = [
+  { suffix: 'agent-stage', methods: ['GET'] as const, requestBody: 'buffered' as const },
   { suffix: 'import-media', methods: ['GET', 'POST'] as const, requestBody: 'buffered' as const },
   { suffix: 'agent-collaboration', methods: ['GET'] as const, requestBody: 'buffered' as const },
   { suffix: 'agent-collaboration-detail', methods: ['GET'] as const, requestBody: 'buffered' as const },
@@ -302,6 +303,13 @@ export class CanvasService {
       if (suffix.startsWith('agent-')) {
         const agent = this.agentControl
         if (!agent) throw new CanvasError('当前环境未启用画布 Agent', 503, 'AGENT_UNAVAILABLE')
+        if (suffix === 'agent-stage' && request.method === 'GET') {
+          const sessionId = z.string().min(1).max(200).parse(url.searchParams.get('sessionId'))
+          const operationId = z.string().min(1).max(200).parse(url.searchParams.get('operationId'))
+          const cursor = z.coerce.number().int().min(0).max(10000).parse(url.searchParams.get('cursor') ?? 0)
+          if (!url.searchParams.has('artifactId')) return json(agent.stages.card(sessionId, operationId, cursor))
+          return json(await agent.openStage(sessionId, operationId, z.string().min(1).max(200).parse(url.searchParams.get('artifactId')), request.signal))
+        }
         if (suffix.startsWith('agent-collaboration') && request.method === 'GET') {
           const sessionId = z.string().min(1).max(200).parse(url.searchParams.get('sessionId'))
           const cursor = z.coerce.number().int().min(0).max(10000).parse(url.searchParams.get('cursor') ?? 0)

@@ -7,6 +7,26 @@ const api = { url: (path: string, params: Record<string, string> = {}) => `/api/
 const file = (name: string, body: string, mime = 'image/png') =>
   ({ file: name, bytes: Buffer.byteLength(body), sha256: createHash('sha256').update(body).digest('hex'), mime })
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers() })
+it('prepares only capsule frontal work clips without loading the suspended office', async () => {
+  const files = [file('work.webm', 'work', 'video/webm'), file('work.png', 'poster'), file('office.webm', 'office', 'video/webm')]
+  const catalog = { version: 'test', files, actions: [
+    { role: 'writer', action: 'work-front', video: 'work.webm', poster: 'work.png' },
+    { role: 'main', action: 'idle-front', video: 'office.webm', poster: 'work.png' },
+  ] } as AgentSpaceManifest
+  const fetcher = vi.fn(async (url: string) => !url.includes('file=') ? Response.json(catalog)
+    : new Response(url.includes('work.webm') ? 'work' : url.includes('work.png') ? 'poster' : 'office'))
+  vi.stubGlobal('fetch', fetcher)
+  const store = new AgentSpaceResources(api as any, async () => {})
+  await store.loadDispatch()
+  expect(store.getSnapshot().status).toBe('ready')
+  expect(store.url('work.webm')).toBeDefined()
+  expect(store.url('office.webm')).toBeUndefined()
+  expect(fetcher.mock.calls.some(([url]) => url.includes('office.webm'))).toBe(false)
+  await store.load()
+  expect(store.url('office.webm')).toBeDefined()
+  expect(fetcher.mock.calls.filter(([url]) => url.includes('work.webm'))).toHaveLength(1)
+  store.dispose()
+})
 it('waits for complete bytes, verified identity and decoded first frames before 100%; shares concurrent calls', async () => {
   const files = [file('one.png', 'one'), file('two.webm', 'two', 'video/webm')]
   const catalog = { version: 'test', files } as AgentSpaceManifest

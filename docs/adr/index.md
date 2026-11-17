@@ -172,3 +172,13 @@ Agent 空间展开与缩小同角色共用一个形象、任一成员工作即�
 失败任务双入口、全新无限画布会话、主级精确只读诊断Skill、脱敏证据与三类结论见[ADR-0107](0107-scoped-task-diagnosis-and-fresh-conversation.md)（已采纳；0.2.151；2026-11-13）。
 
 正式分镜/图片规格先选模型、动态能力与批次绑定、镜头合并生成片段、七族提示词方法和真实选择变化拦截见[ADR-0108](0108-model-first-planning-and-family-prompt-skills.md)（已采纳；0.2.153；2026-11-13）。
+
+暂停Agent空间页面挂载、有界成果回执/分页/临时引用、阶段检查点及输出耗尽续接见[ADR-0114](0114-suspended-agent-space-and-bounded-handoffs.md)（已采纳；0.2.159；2026-11-16）。
+
+阶段完成后结束回复与右侧原文档成果卡片见[ADR-0115](0115-stage-user-review-and-original-artifact-cards.md)（确认与修订门槛由0117替代；0.2.160；2026-11-16）。
+
+人物/物品16:9多视图、场景21:9覆盖、动态比例选型与认可全景派生细节见[ADR-0116](0116-multiview-assets-and-panorama-model-requirements.md)（已采纳；0.2.161；2026-11-16）。
+
+阶段结束展示原成果、下一条消息正常接续、旧确认工具兼容及取消同意措辞门槛见[ADR-0117](0117-stage-reply-boundaries-without-consent-gates.md)（已采纳；0.2.162；2026-11-17）。
+
+同套房/楼内房间先父图真实出图、结构化层级、四周/顶底/接缝七项覆盖、缺区补图与原任务来源见[ADR-0118](0118-parent-scene-provenance-and-panorama-coverage.md)（已采纳；0.2.163；2026-11-17）。

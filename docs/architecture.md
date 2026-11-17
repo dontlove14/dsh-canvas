@@ -1,5 +1,11 @@
 # 当前架构与执行流程
 
+0.2.163新增shared/scenes与host/agent/scenes：assets的scenePlan、assets/review的实际sceneCoverage与宿主sceneEvidence保存在原创作独立成果，creative-scenes.json记录根/项目/画布/节点及生成意图指纹。真实成功任务原snapshot与图片hash证明父图，创建/修改/连线/交接再验；canvas_view_image向下一请求提供图片后才能保存七项覆盖。子空间全景仍21:9，缺区补图不要求先完整覆盖。原图/DDL/旧身份不迁移，详见[ADR-0118](adr/0118-parent-scene-provenance-and-panorama-coverage.md)。
+
+0.2.162保留CreativeStages独立sidecar、关键阶段final结束与原成果卡片；Preset/guard仅拦同轮推进，下一条source.kind=user输入由pre-step正常接续，不校验同意措辞、最新事件序号或修订角色/原标题。inputMessageIds仅防本轮输入重放，旧确认工具兼容返回不改状态；不自动认可或扩大模型/执行权限。canvas-artifacts仍校验原文件并打开右侧原生预览，详见[ADR-0117](adr/0117-stage-reply-boundaries-without-consent-gates.md)。
+
+0.2.159暂停Agent空间overlay及预设准备挂载，原资源继续供消息胶囊使用。CreativeTools/Delegation投影短成果回执，读取按2000单位/JSON字节预算分页；Preset统一约束专业/执行/并行大回执，AgentHandoffStore以root/project/task和下游handoffRefs精确授权独立临时文件。阶段检查点只引用真实保存成果，continuationTaskId核对同角色已结束批次。无图/DDL/身份迁移，见[ADR-0114](adr/0114-suspended-agent-space-and-bounded-handoffs.md)。
+
 0.2.158在SelectionNode原工具栏增加批量审核，ReviewBatchSession冻结真实下载清单并以原请求逐项入现有审核队列；确认弹窗按素材订阅状态，Canvas不新增全量审核订阅。原生选中覆盖层只定位展开堆叠用于收起，不猜输出素材。见[ADR-0113](adr/0113-selected-media-batch-review-and-stack-collapse.md)。
 
 0.2.157节点点菜单保留Clipboard原选中集合，独立冻结实际nodeId/assetId；NodeContextMenu共享原媒体回调与每素材审核订阅，配置供应商子集变化独立通知。送审只打开原弹窗并定位供应商，失败重试使用原任务/组/请求恢复链路。无宿主API、图/DDL或Agent权限变化，见[ADR-0112](adr/0112-node-context-actions-and-review-status.md)。
@@ -177,6 +183,8 @@ SQLite 是结构数据事实来源；宿主投影仅在成功 COMMIT 后发布�
 Harness Vault 依赖 ctx.credentials 公共 record，不假定宿主具体加密实现。开发 vault 文件权限 0600，包含明文 Key。公开任务摘要不含私有输出 URL / Key；详情包含脱敏错误与原输入快照。owner 认证是整个插件实例边界，不是多人 ACL。
 
 ## 构建与浏览器
+
+0.2.161的资产用途为Agent显式imagePurposes/imagePurpose契约，动态capabilities过滤对应比例，注入本批imageRequirements；人物/物品默认16:9、场景全景21:9。写前/提交/交接校验真实尺寸与选择，同根内记用途防后续降级，不在CanvasGraph/DDL追加类别或重标历史。专业方法规划多视图、四周/顶底覆盖与认可全景派生局部，原阶段守卫继续等待用户；见[ADR-0116](adr/0116-multiview-assets-and-panorama-model-requirements.md)。
 
 0.2.47按[ADR-0052](adr/0052-position-and-content-render-isolation.md)分离位置与内容：快照全字段共享、所属节点任务 / 资产索引和FlowNode复用；MediaNode仅忽略未读取的position，React Flow仍用实时位置更新连线。选择与Loading Context稳定，生成端点按几何签名测量。FloatingEditor定位层跟当前坐标，逻辑内容复用；引用插入通过实时graph getter写图，显示投影不参与持久写入。纯移动保留图边，相同坐标无草稿更新。Host / schema / API与原保存 / 轮询频率保持；15节点计数回归不是实际FPS或容量成绩。
 

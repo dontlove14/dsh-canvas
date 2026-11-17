@@ -39,6 +39,11 @@ export function DispatchCapsule({ dispatch, tasks, resources }: {
     document.addEventListener('visibilitychange', refresh); refresh()
     return () => { off(); document.removeEventListener('visibilitychange', refresh) }
   }, [])
+  useEffect(() => {
+    // The suspended office gate no longer prepares these clips. Load only visible capsules' frontal assets.
+    if (resources && visible && !environment.paused && ['idle', 'error'].includes(resources.getSnapshot().status))
+      void resources.loadDispatch?.().catch(() => {})
+  }, [visible, environment.paused, resources])
   const role = dispatch.role || tasks[0]?.role
   const name = collaborationRole[role] ?? '子 Agent'
   const state = dispatchState(dispatch, tasks)

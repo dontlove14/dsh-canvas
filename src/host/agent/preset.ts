@@ -27,6 +27,7 @@ import { EXECUTION_SCHEMAS, ReferenceExclusionsSchema, executionIntent, type Exe
 import { installCreativeTools } from './creativeTools'
 import { installDelegationTools } from './delegation'
 import { installVoiceTools } from './voiceTools'
+import { HANDOFF_BYTES } from './handoffStore'
 import { ChatAudioHandleSchema } from '../../shared/chatAudio'
 import type { AgentMember } from './coordinator'
 import type {} from './coordinator'
@@ -42,6 +43,9 @@ import { isMultimodalVideo } from '../../shared/modelCatalog'
 import { isTtsParams, validateGraph } from '../../shared/contracts'
 import { videoGenerationParams } from '../../shared/video'
 import { readTaskDiagnosis, taskDiagnosisTurn, isTaskDiagnosisText } from './taskDiagnosis'
+import { eventSeq, latestStageUser } from './stages'
+import { STAGE_TOOLS, type StageItem } from '../../shared/creativeStage'
+import { ImagePurposesSchema, imageRequirements, imageAspectRatio, imageSizes } from '../../shared/imageAssets'
 
 declare module '@deepseek-ai/dsh-llm' {
   interface MessageSourceMap { 'canvas-agent': { kind: 'canvas-agent' } }
@@ -116,17 +120,77 @@ export function apply(ctx: Context, input: { role?: AgentMember['role'] } = {}) 
         coordinator.session(exec.agent.id)
         if (coordinator.member(exec.agent).role !== role) throw new CanvasError('工具与真实角色不匹配', 403, 'AGENT_FORBIDDEN')
         exec.signal.throwIfAborted()
+        const parsed = schema.parse(raw)
+        if (parsed && typeof parsed === 'object') Reflect.deleteProperty(parsed, 'note')
+        const blocked = role === 'main' && !STAGE_TOOLS.includes(name) && coordinator.stages.blocked(exec.agent.id, name)
+        if (blocked) throw new CanvasError(blocked, 409, 'CREATIVE_STAGE_AWAITING_USER')
+        const ticket = role === 'main' ? coordinator.stages.begin(exec.agent.id, name, parsed as Record<string, any>, exec.callId,
+          eventSeq(exec.agent), [latestStageUser(exec.agent)?.id].flatMap((id) => id ? [String(id)] : [])) : undefined
+        let stageProject: { id: string } | undefined, succeeded = false
+        try {
+        if (ticket && !ticket.replay) {
+          await coordinator.stages.persist()
+          stageProject = await projectFor(exec as BoundExec, coordinator.session(exec.agent.id).canvas)
+        }
         if (role === 'main') {
-          const required = { canvas_execute: 'canvas-execution-manifest-planning', canvas_execute_parallel: 'canvas-execution-manifest-planning',
+          await skills.required(exec.agent, exec.signal)
+          const required = { creative_handoff_read: 'canvas-saved-artifact-handoff', creative_artifact_read: 'canvas-saved-artifact-handoff',
+            canvas_execute: 'canvas-execution-manifest-planning', canvas_execute_parallel: 'canvas-execution-manifest-planning',
             canvas_specialist: 'canvas-production-orchestration', canvas_review_plan: 'canvas-plan-review-and-handoff',
             canvas_handoff_generation: 'canvas-plan-review-and-handoff', canvas_show_audio: 'canvas-voice-choice-and-audition',
             canvas_task_diagnose: 'canvas-task-failure-diagnosis' }[name as string]
           if (required) await skills.load(exec.agent, required, exec.signal)
-        } else await skills.required(exec.agent, exec.signal)
-        const parsed = schema.parse(raw)
-        // A different narration must not change the identity of the same business operation.
-        if (parsed && typeof parsed === 'object') Reflect.deleteProperty(parsed, 'note')
-        return run(parsed, exec as BoundExec)
+        } else {
+          await skills.required(exec.agent, exec.signal)
+          if (name === 'creative_artifact_save' && (parsed as { sceneCoverage?: unknown }).sceneCoverage && (role === 'assets' || role === 'review'))
+            await skills.load(exec.agent, role === 'assets' ? 'canvas-asset-consistency' : 'canvas-reference-continuity-review', exec.signal)
+        }
+        // Optional domain fields must be omitted, not returned as undefined to the native JSON contract.
+        const value = JSON.parse(JSON.stringify(await run(parsed, exec as BoundExec)))
+        succeeded = true
+        if (ticket && !ticket.replay) {
+          const args = parsed as any, items: StageItem[] = []
+          if (value.file && name !== 'canvas_specialist') items.push({ id: args.operationId ?? ticket.operationId,
+            operationId: ticket.operationId, title: args.document?.title ?? args.draft?.title ?? args.title ?? '创作文档',
+            version: value.draft?.version ?? 1, file: value.file, nodeIds: [] })
+          if (name.startsWith('canvas_execute')) {
+            const c = coordinator.session(exec.agent.id).canvas
+            if (c) {
+              const commands = args.commands ?? args.tasks.flatMap((t: any) => t.commands)
+              const snapshot = service.store.state(c.canvasId)
+              const nodeIds = [...new Set<string>(commands.map((command: any) => command.input.nodeId ?? command.input.operationId))]
+                .filter((id) => snapshot.graph.nodes.some((node) => node.id === id))
+              if (nodeIds.length) items.push({ id: ticket.operationId, operationId: ticket.operationId,
+                title: args.task?.slice(0, 100) ?? '画布节点', version: snapshot.graphRevision, canvasId: c.canvasId, nodeIds })
+            }
+          }
+          coordinator.stages.add(ticket.stageId, items)
+        }
+        // Bound the entire tool response, including execution fan-out and replayed legacy receipts.
+        if (['canvas_specialist', 'canvas_execute', 'canvas_execute_parallel', 'creative_project', 'canvas_draft'].includes(name) &&
+          Buffer.byteLength(JSON.stringify(value)) > HANDOFF_BYTES) {
+          const root = rootAgent(exec as BoundExec), project = await projectFor(exec as BoundExec, coordinator.session(root.id).canvas)
+          admission(exec as BoundExec)
+          coordinator.handoffs.activate(root.id)
+          return coordinator.handoffs.put({ rootId: root.id, projectId: project.id,
+            taskId: (parsed as { operationId?: string }).operationId ??
+              uuid({ rootId: root.id, projectId: project.id, tool: name, callId: exec.callId }) }, value, () => admission(exec as BoundExec))
+        }
+        return value
+        } finally {
+          if (ticket && !ticket.replay) {
+            // Even a failed/cancelled final handoff may have saved real partial artifacts.
+            try {
+              if (stageProject && name === 'canvas_specialist') {
+                const run = coordinator.creative.run(stageProject.id, ticket.operationId)
+                coordinator.stages.add(ticket.stageId, (run?.artifactOutputIds ?? []).map((id) => {
+                  const a = coordinator.creative.artifact(stageProject!.id, id)
+                  return { id: a.id, operationId: ticket.operationId, title: a.draft.title, version: a.version, file: a.file, nodeIds: [] }
+                }))
+              }
+            } finally { await coordinator.stages.finish(ticket, eventSeq(exec.agent), succeeded) }
+          }
+        }
       },
     })
   }
@@ -266,6 +330,8 @@ export function apply(ctx: Context, input: { role?: AgentMember['role'] } = {}) 
   })
   ctx.on('agent/pre-step', async ({ agent, messages, signal }, next) => {
     register(agent)
+    coordinator.scenes.beginStep(agent)
+    if (role === 'main') await coordinator.stages.resumeTurn(agent, messages)
     // A fresh root-user message is a new delegation, not a replay of the
     // cancelled step. Restore before assembly/request guards inspect control.
     const diagnosing = role === 'main' && (taskDiagnosisTurn(agent) || messages.some((message) => message.source.kind === 'user' &&
@@ -285,6 +351,15 @@ export function apply(ctx: Context, input: { role?: AgentMember['role'] } = {}) 
     text: `当前角色可用方法：${policy.skills.join('、')}。完整方法用canvas_skill加载，专业任务必备方法由宿主注入。` })
   ctx.systemPrompt.context({ name: 'canvas:skills', order: 45, required: true, interpolate: false,
     text: ({ agent }) => agent ? skills.context(agent) : '' })
+  ctx.systemPrompt.context({ name: 'canvas:stage', order: 48, required: true, interpolate: false,
+    text: ({ agent }) => {
+      if (!agent || role !== 'main') return ''
+      const stage = coordinator.stages.current(agent.id), user = latestStageUser(agent)
+      return JSON.stringify({ stage: stage ? { id: stage.id, status: stage.status, kind: stage.kind, title: stage.title,
+        items: stage.items.slice(-12).map(({ id, title, version }) => ({ id, title, version })), total: stage.items.length } : null,
+        latestUserMessageId: user?.id, instruction: stage?.status === 'awaiting-user'
+          ? '本阶段已结束。只读核对，简短展示实际成果与缺口，然后final结束本轮回复；不要用ask_user_question阻塞等待。下一条用户消息按正常对话处理，无需阶段确认工具或特定措辞。' : undefined })
+    } })
   ctx.systemPrompt.context({
     name: 'canvas:control', order: 50, required: true, interpolate: false,
     text: ({ agent }) => {
@@ -382,9 +457,13 @@ export function apply(ctx: Context, input: { role?: AgentMember['role'] } = {}) 
     try { for await (const chunk of stream) { exec.signal.throwIfAborted(); bytes += chunk.length; if (bytes > service.config.maxReferenceBytes) throw new CanvasError('图片过大', 413); chunks.push(Buffer.from(chunk)) } }
     finally { exec.signal.removeEventListener('abort', abort); stream.destroy() }
     await valid(); exec.signal.throwIfAborted()
-    const attachment = await ctx.attachments.saveImage({ data: Buffer.concat(chunks), mediaType: asset.mime as 'image/png', name: asset.filename })
+    const data = Buffer.concat(chunks)
+    const sha256 = (await import('node:crypto')).createHash('sha256').update(data).digest('hex')
+    if (sha256 !== locator.sha256) throw new CanvasError('图片原文件内容校验失败', 409, 'MEDIA_STALE')
+    const attachment = await ctx.attachments.saveImage({ data, mediaType: asset.mime as 'image/png', name: asset.filename })
     await valid(); exec.signal.throwIfAborted()
     exec.deferContext({ id: MessageId(crypto.randomUUID()), role: 'user', source, content: [{ type: 'text', text: `画布图片 canvasId=${canvasId} assetId=${asset.id}` }, { type: 'image', attachment }] })
+    if (role === 'assets' || role === 'review') coordinator.scenes.observed(exec.agent, canvasId, coordinator.binding(exec.agent).taskId, asset.id, sha256)
     return { assetId: asset.id, admitted: true }
   }
   const viewImage = async (assetId: string, exec: BoundExec) => {
@@ -409,6 +488,14 @@ export function apply(ctx: Context, input: { role?: AgentMember['role'] } = {}) 
   installVoiceTools(creativeTools)
   if (role === 'main') installDelegationTools(creativeTools)
   if (role === 'main') {
+    tool('creative_stage_reply', '旧阶段确认工具的兼容入口，已无需调用。不校验同意措辞、不改变阶段或成果认可；下一条用户消息由宿主正常接续。', z.object({
+      stageId: z.string().uuid(), userMessageId: z.string().min(1).max(200), action: z.enum(['continue', 'revise', 'stop']),
+      artifactIds: z.array(z.string()).max(100).default([]),
+    }).strict(), async (args, exec) => {
+      const updated = await coordinator.stages.reply(exec.agent, args.stageId, args.userMessageId, args.action, args.artifactIds)
+      return { ...(updated ? { stageId: updated.id, status: updated.status } : {}), deprecated: true,
+        approvedArtifacts: false, instruction: '无需阶段确认。展示成果后结束本轮，下一条用户消息按正常对话处理。' }
+    })
     tool('canvas_task_diagnose', '只读诊断用户本轮指定的完整失败任务ID；无需接管画布。返回脱敏证据和三类结论，不读密钥/提示词、不联网、不重试或改任务。', z.object({
       taskId: IdSchema,
     }).strict(), async ({ taskId }, exec) => readTaskDiagnosis(coordinator, exec.agent, taskId, exec.signal))
@@ -443,26 +530,29 @@ export function apply(ctx: Context, input: { role?: AgentMember['role'] } = {}) 
       service.chatAudioResult(c.canvasId, args)
       return { audio: ChatAudioHandleSchema.parse({ ...args, canvasId: c.canvasId }), submitted: false, autoplay: false }
     })
-    tool('canvas_select_model', '通过 Harness 原生单选卡片询问用户要使用的图片或视频模型及供应商，只提供当前已配置项。即使只有一项也要确认；当前有效选择可复用，用户要求更换时 change=true。不会提交生成任务。', z.object({
-      kind: z.enum(['image', 'video']), change: z.boolean().default(false), ...StepNote,
-    }).strict(), async ({ kind, change }, exec) => {
+    tool('canvas_select_model', '通过原生单选卡片确认当前已配置模型与供应商。资产图填写 imagePurposes：character-multiview/prop-multiview 默认16:9，scene-panorama必须21:9，scene-detail/other按用途；混合批次列全用途，只提供满足全部比例的模型。有效选择可复用，更换用change=true；不提交生成。', z.object({
+      kind: z.enum(['image', 'video']), change: z.boolean().default(false), imagePurposes: ImagePurposesSchema.optional(), ...StepNote,
+    }).strict(), async ({ kind, change, imagePurposes = [] }, exec) => {
       const control = coordinator.session(exec.agent.id).canvas
       admission(exec)
-      const current = coordinator.generationModels.current(exec.agent, kind)
-      if (current && !change) return { approved: true, selection: current, reused: true }
+      if (kind !== 'image' && imagePurposes.length) throw new CanvasError('imagePurposes 只用于图片模型', 400, 'AGENT_IMAGE_PURPOSE_INVALID')
+      const requirements = imageRequirements(imagePurposes)
+      const current = !change && coordinator.generationModels.reuse(exec.agent, kind, imagePurposes)
+      if (current) return { approved: true, selection: current, reused: true, imageRequirements: requirements }
       const token = coordinator.generationModels.begin(exec.agent, kind)
-      const models = coordinator.generationModels.models(kind)
+      const models = coordinator.generationModels.models(kind, imagePurposes)
       if (!models.length) return { approved: false, needsConfiguration: true, models: [],
-        hint: `当前没有已配置可用的${kind === 'image' ? '图片' : '视频'}模型，请让用户配置后再选择；不要指定未配置项。` }
+        imageRequirements: requirements,
+        hint: `当前没有已配置且满足${requirements.map((item) => item.aspectRatio).filter(Boolean).join(' / ') || '本次要求'}的${kind === 'image' ? '图片' : '视频'}模型，请让用户配置后再选择；不要指定未配置项。` }
       const id = `canvas-model-${kind}`
       const options = models.map((model) => {
         const choice = choiceFor(model)
-        return { label: `${choice.name} · ${choice.providerName}`, description: `使用 ${choice.providerName} 的 ${choice.model}` }
+        return { label: `${choice.name} · ${choice.providerName}`, description: `使用 ${choice.providerName} 的 ${choice.model}${requirements.some((item) => item.aspectRatio) ? `；支持 ${[...new Set(requirements.map((item) => item.aspectRatio).filter(Boolean))].join(' / ')}` : ''}` }
       })
       const result = await ctx.userQuestions.ask({
         agent: exec.agent, signal: exec.signal, wait: { callId: exec.callId },
         questions: [{ id, header: kind === 'image' ? '图片模型' : '视频模型',
-          question: `你打算使用哪个${kind === 'image' ? '图片' : '视频'}模型和供应商？`, multiSelect: false, options }],
+          question: `你打算使用哪个${kind === 'image' ? '图片' : '视频'}模型和供应商？${requirements.some((item) => item.aspectRatio) ? '仅列出支持本次资产比例的模型。' : ''}`, multiSelect: false, options }],
       })
       admission(exec)
       if (control) coordinator.assert(exec.agent, control)
@@ -471,7 +561,7 @@ export function apply(ctx: Context, input: { role?: AgentMember['role'] } = {}) 
       const index = answer?.selected.length === 1 ? options.findIndex((option) => option.label === answer.selected[0]) : -1
       if (result.answers.length !== 1 || index < 0 || answer?.custom?.trim())
         return { approved: false, answers: result.answers }
-      return { approved: true, selection: coordinator.generationModels.confirm(exec.agent, kind, token, models[index]), reused: false }
+      return { approved: true, selection: coordinator.generationModels.confirm(exec.agent, kind, token, models[index], imagePurposes), reused: false, imageRequirements: requirements }
     })
     tool('canvas_read_reference', '读取本会话已提交的 # 节点、精确素材或旧文件引用。节点返回当前配置、修订、直接上下游与输出摘要；节点下可用 assetId 按需读取自身或直接输入素材。图片进入真实多模态上下文，视频/音频仅元数据，不获得写权限。', z.object({
       referenceId: z.string().regex(/^[a-f0-9]{64}$/), assetId: IdSchema.optional(),
@@ -538,7 +628,7 @@ export function apply(ctx: Context, input: { role?: AgentMember['role'] } = {}) 
         understood: false, hint: '仅文件元数据；文件超过读取限制或不是受支持的文本/图片，不声称已理解其内容。',
       }) }
     })
-    tool('canvas_review_plan', '用 Harness 原生方案审阅卡片展示完整 Markdown 方案，等待用户确认或修改意见；只审阅，不创建节点或提交生成任务。已有明确授权不重复审阅。', z.object({
+    tool('canvas_review_plan', '保存待检查的方案原文并展示成果卡片，立即返回待用户检查状态；随后必须结束本轮回复，新用户回复后才继续或修改。', z.object({
       ...StepNote,
       plan: z.string().trim().min(1).max(32000),
       title: z.string().trim().min(1).max(160).default('创作方案'),
@@ -547,23 +637,11 @@ export function apply(ctx: Context, input: { role?: AgentMember['role'] } = {}) 
       const control = coordinator.session(exec.agent.id).canvas
       if (control) coordinator.assert(exec.agent, control)
       const file = await document(exec, uuid({ callId: exec.callId, plan, title }), title, plan, '方案', control ?? undefined)
-      const id = 'canvas-plan', approve = '确认方案'
-      const result = await ctx.userQuestions.ask({
-        agent: exec.agent, signal: exec.signal, wait: { callId: exec.callId },
-        questions: [{ id, header: title, question, detail: plan, multiSelect: false,
-          options: [{ label: approve, description: '按这份方案继续' }, { label: '需要修改', description: '提出意见后再调整方案' }],
-          // Native logged-plan lookup recognizes exit_plan_mode only. Keep
-          // wait.callId for execution identity; detail owns our preview text.
-          intent: { kind: 'plan-review', approve } }],
-      })
-      // A late answer cannot renew control or authorize work after a takeover.
       exec.signal.throwIfAborted()
       coordinator.member(exec.agent)
       if (control) coordinator.assert(exec.agent, control)
       else if (coordinator.session(exec.agent.id).canvas) throw new CanvasError('审阅期间画布状态已变化，请核对方案', 409, 'AGENT_REVIEW_STALE')
-      const answer = result.answers.find((item) => item.id === id)
-      const approved = result.answers.length === 1 && !!answer && answer.selected.length === 1 && answer.selected[0] === approve && !answer.custom?.trim()
-      return { approved, answers: result.answers, file }
+      return { approved: false, status: 'awaiting-user', question, file }
     })
     tool('canvas_open', '打开已有项目或创建一个新项目，并获得画布控制权；用户的新消息会自动恢复其当前画布，旧的被取消操作不自动重放。', z.object({
       canvasId: z.string().optional(), name: z.string().min(1).max(160).optional(), operationId: IdSchema, ...StepNote,
@@ -638,7 +716,16 @@ export function apply(ctx: Context, input: { role?: AgentMember['role'] } = {}) 
       const model = args.modelId ? coordinator.generationModels.require(rootAgent(exec), args.kind === 'video-generation' ? 'video' : 'image', args.modelId) : undefined
       const input = coordinator.videoSound.node(rootAgent(exec), c,
         { ...nodeFor(state.graph, args.kind, placement.position, model), id: args.operationId, title: args.title, prompt: args.prompt, ...(args.params !== undefined ? { params: args.params } : {}) }, model, true)
+      const ratio = args.imagePurpose && imageAspectRatio(args.imagePurpose)
+      if (args.params === undefined && ratio && model && input.params && !isTtsParams(input.params))
+        input.params = { ...input.params, size: imageSizes(model, ratio)[0] ?? input.params.size }
+      coordinator.generationModels.imageNode(rootAgent(exec), c.canvasId, input, model, args.imagePurpose)
       const { node, edges, references, referenceCoverage } = referencedNode(state, input, args.references, service.store.listModels(), (index) => uuid({ operationId: args.operationId, reference: index }), true, args.referenceExclusions)
+      coordinator.generationModels.imageNode(rootAgent(exec), c.canvasId, node, model, args.imagePurpose, references)
+      const scene = await coordinator.scenes.prepare(rootAgent(exec), coordinator.binding(exec.agent).projectId, c.canvasId, node, references,
+        args.sceneRef, args.imagePurpose, workspace, exec.signal, coordinator.binding(exec.agent).artifactIds)
+      coordinator.generationModels.imageNode(rootAgent(exec), c.canvasId, node, model, scene?.purpose ?? args.imagePurpose, references)
+      await scene?.saveIntent()
       coordinator.presentation.operation(exec.agent.id, { operationId: args.operationId, action: 'create', phase: 'started',
         point: { x: node.position.x + 36, y: node.position.y + 28 }, text: false, nodeIds: [node.id], graphRevision: state.graphRevision })
       await service.mutateGraph(c.canvasId, { mutationId: args.operationId, baseRevision: args.revision, nodes: [{ value: node, hash: hash(node) }], edges: edges.map((value) => ({ value, hash: hash(value) })), deleteNodes: [], deleteEdges: [] }, () => {
@@ -646,7 +733,10 @@ export function apply(ctx: Context, input: { role?: AgentMember['role'] } = {}) 
         coordinator.executionRevision(exec.agent, 'canvas_create_node', args)
         coordinator.videoSound.node(rootAgent(exec), c, node, model, true)
         if (model) coordinator.generationModels.require(rootAgent(exec), model.kind as 'image' | 'video', model.id)
+        coordinator.generationModels.imageNode(rootAgent(exec), c.canvasId, node, model, args.imagePurpose, references)
+        scene?.guard()
       })
+      coordinator.generationModels.rememberImage(rootAgent(exec), c.canvasId, node.id, args.imagePurpose)
       return { nodeId: node.id, revision: service.store.state(c.canvasId).graphRevision, placement, references, referenceCoverage }
     }, 'create')
     })
@@ -666,16 +756,31 @@ export function apply(ctx: Context, input: { role?: AgentMember['role'] } = {}) 
       if (args.patch.modelId && args.patch.params === undefined && (node.modelId !== current.modelId || !node.params))
         node.params = defaultParams(coordinator.generationModels.require(rootAgent(exec), node.kind === 'video-generation' ? 'video' : 'image', node.modelId))
       const soundModel = service.store.listModels().find((model) => model.id === node.modelId)
+      const checkImage = (references?: readonly { kind: string }[]) => {
+        if (args.patch.prompt !== undefined || args.patch.params !== undefined || args.patch.modelId !== undefined || args.imagePurpose !== undefined)
+          coordinator.generationModels.imageNode(rootAgent(exec), c.canvasId, node, soundModel, args.imagePurpose, references)
+      }
+      checkImage()
       if (args.patch.params !== undefined || args.patch.modelId !== undefined)
         node = coordinator.videoSound.node(rootAgent(exec), c, node, soundModel, true)
       const edit = referencedNode(state, node, args.references, service.store.listModels(), (index) => uuid({ operationId: args.operationId, reference: index }),
         args.patch.prompt !== undefined || args.patch.params !== undefined || args.patch.modelId !== undefined || args.references !== undefined || args.referenceExclusions !== undefined,
         args.referenceExclusions)
       node = edit.node
+      checkImage(edit.references)
+      const creativeEdit = args.patch.prompt !== undefined || args.patch.params !== undefined || args.patch.modelId !== undefined ||
+        args.references !== undefined || args.sceneRef !== undefined || args.imagePurpose !== undefined || args.referenceExclusions !== undefined
+      const scene = creativeEdit ? await coordinator.scenes.prepare(rootAgent(exec), coordinator.binding(exec.agent).projectId, c.canvasId, node, edit.references,
+        args.sceneRef, args.imagePurpose, workspace, exec.signal, coordinator.binding(exec.agent).artifactIds) : undefined
+      if (scene) coordinator.generationModels.imageNode(rootAgent(exec), c.canvasId, node, soundModel, scene.purpose, edit.references)
+      await scene?.saveIntent()
       await service.mutateGraph(c.canvasId, { mutationId: args.operationId, baseRevision: args.revision, nodes: [{ value: node, hash: hash(node) }], edges: edit.edges.map((value) => ({ value, hash: hash(value) })), deleteNodes: [], deleteEdges: [] }, () => {
         exec.signal.throwIfAborted(); coordinator.assert(exec.agent, c); coordinator.executionRevision(exec.agent, 'canvas_update_node', args); checkModel()
         if (args.patch.params !== undefined || args.patch.modelId !== undefined) coordinator.videoSound.node(rootAgent(exec), c, node, soundModel, true)
+        checkImage(edit.references)
+        scene?.guard()
       })
+      coordinator.generationModels.rememberImage(rootAgent(exec), c.canvasId, node.id, args.imagePurpose)
       return { nodeId: node.id, revision: service.store.state(c.canvasId).graphRevision, references: edit.references, referenceCoverage: edit.referenceCoverage }
     }, 'update'))
     tool('canvas_connect', '按授权清单连接真实 assetId，保留现有图约束。', EXECUTION_SCHEMAS.canvas_connect, (args, exec) => write(exec, args, async (c) => {
@@ -686,9 +791,16 @@ export function apply(ctx: Context, input: { role?: AgentMember['role'] } = {}) 
       const target = graph.nodes.find((node) => node.id === args.target)!, model = service.store.listModels().find((model) => model.id === target.modelId)
       const node = model && isMultimodalVideo(model) && target.params && !isTtsParams(target.params)
         ? { ...target, params: videoGenerationParams(target.params, graph.edges.filter((edge) => edge.target === target.id).map((edge) => edge.assetId), model) } : target
+      const refs = graph.edges.filter((edge) => edge.target === node.id).map((edge) => promptReference(state, edge))
+      const scene = await coordinator.scenes.prepare(rootAgent(exec), coordinator.binding(exec.agent).projectId, c.canvasId, node, refs,
+        undefined, undefined, workspace, exec.signal, coordinator.binding(exec.agent).artifactIds)
+      if (scene) coordinator.generationModels.imageNode(rootAgent(exec), c.canvasId, node, model, scene.purpose, refs)
+      await scene?.saveIntent()
       await service.mutateGraph(c.canvasId, { mutationId: args.operationId, baseRevision: args.revision,
         nodes: node === target ? [] : [{ value: node, hash: hash(node) }], edges: [{ value: edge, hash: hash(edge) }], deleteNodes: [], deleteEdges: [] }, () => {
           exec.signal.throwIfAborted(); coordinator.assert(exec.agent, c); coordinator.executionRevision(exec.agent, 'canvas_connect', args)
+          scene?.guard()
+          if (scene) coordinator.generationModels.imageNode(rootAgent(exec), c.canvasId, node, model, scene.purpose, refs)
         })
       return { edgeId: edge.id, revision: service.store.state(c.canvasId).graphRevision, reference: promptReference(state, edge) }
     }, 'connect'))
@@ -720,12 +832,19 @@ export function apply(ctx: Context, input: { role?: AgentMember['role'] } = {}) 
           exclusions.set(item.nodeId, item.exclusions)
         }
         validateGraph(state.graph, state.assets, state.tasks)
-        const nodes = args.nodeIds.map((id) => {
+        const project = await projectFor(exec, c)
+        const nodes = []
+        for (const id of args.nodeIds) {
           const node = state.graph.nodes.find((node) => node.id === id)
           if (!node || !['image-generation', 'video-generation'].includes(node.kind)) throw new CanvasError('请选择已填写参数的图片或视频生成节点')
           const model = coordinator.generationModels.require(exec.agent, node.kind === 'video-generation' ? 'video' : 'image', node.modelId)
-          return { nodeId: node.id, title: node.title, kind: node.kind, modelId: model.id, ...validateAgentGeneration(state, node, model, exclusions.get(node.id)) }
-        })
+          const prepared = validateAgentGeneration(state, node, model, exclusions.get(node.id))
+          coordinator.generationModels.imageNode(exec.agent, c.canvasId, node, model, undefined, prepared.references)
+          const scene = await coordinator.scenes.prepare(exec.agent, project.id, c.canvasId, node, prepared.references, undefined, undefined, workspace, exec.signal)
+          if (scene) coordinator.generationModels.imageNode(exec.agent, c.canvasId, node, model, scene.purpose, prepared.references)
+          await scene?.saveIntent()
+          nodes.push({ nodeId: node.id, title: node.title, kind: node.kind, modelId: model.id, ...prepared })
+        }
         coordinator.ledger.reserveReceipts([key, `${key}:input`])
         coordinator.ledger.receipt(`${key}:input`, args)
         coordinator.ledger.remember(`${key}:input`, args, { reserved: true })
@@ -740,7 +859,16 @@ export function apply(ctx: Context, input: { role?: AgentMember['role'] } = {}) 
         exec.signal.throwIfAborted(); coordinator.assert(exec.agent, c)
         const state = service.store.state(c.canvasId)
         if (state.graphRevision !== args.revision) throw new CanvasError('画布已变化，请重新核对参数', 409, 'GRAPH_CONFLICT')
-        for (const node of prepared.nodes!) coordinator.generationModels.require(exec.agent, node.kind === 'video-generation' ? 'video' : 'image', node.modelId)
+        for (const node of prepared.nodes!) {
+          const model = coordinator.generationModels.require(exec.agent, node.kind === 'video-generation' ? 'video' : 'image', node.modelId)
+          coordinator.generationModels.imageNode(exec.agent, c.canvasId, state.graph.nodes.find((item) => item.id === node.nodeId)!, model)
+          const project = await projectFor(exec, c), current = state.graph.nodes.find((item) => item.id === node.nodeId)!
+          const scene = await coordinator.scenes.prepare(exec.agent, project.id, c.canvasId, current,
+            validateAgentGeneration(state, current, model, args.referenceExclusions?.find((item) => item.nodeId === current.id)?.exclusions).references,
+            undefined, undefined, workspace, exec.signal)
+          if (scene) coordinator.generationModels.imageNode(exec.agent, c.canvasId, current, model, scene.purpose)
+          scene?.guard()
+        }
         const reminder = `请检查${prepared.nodes!.map((node) => `「${node.title}」`).join('、')}。${GENERATION_HANDOFF_REMINDER}`
         const control = coordinator.handoffGeneration(exec.agent, c, reminder, state.graph)
         const result = { handedOff: true, submitted: false, nodes: prepared.nodes, revision: args.revision, reminder, control, presentation }
@@ -796,6 +924,9 @@ export function apply(ctx: Context, input: { role?: AgentMember['role'] } = {}) 
   }
   // A preset's own tools are exempt from inherited restrictions, so execution guards also enforce the same list.
   const allowed = new Set([...tools, ...(role === 'main' ? ['ask_user_question'] : ['structured_output'])])
-  ctx.tools.guard((exec) => allowed.has(exec.name) ? undefined : '当前创作预设不开放此能力')
+  ctx.tools.guard((exec) => {
+    if (!allowed.has(exec.name)) return '当前创作预设不开放此能力'
+    if (role === 'main' && exec.agent && !STAGE_TOOLS.includes(exec.name)) return coordinator.stages.blocked(exec.agent.id, exec.name)
+  })
 }
 export { CanvasSkills }

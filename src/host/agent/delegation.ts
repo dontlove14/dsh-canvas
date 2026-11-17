@@ -11,6 +11,7 @@ import { validateVoiceDraft } from './voiceTools'
 import { executionResources, executionGroup, independentCreateBatches } from './executionScheduler'
 import { taskSkills, capabilities } from './capabilities'
 import { planningKinds, matchingPromptSkills, MODEL_PROMPT_SKILLS } from './modelPromptSkills'
+import { artifactReceipt } from './handoffStore'
 
 const DraftOutput = { type: 'object' as const, properties: {
   kind: { type: 'string' as const, enum: ['brief', 'asset-spec', 'storyboard', 'shot-plan', 'audio-plan', 'review'] },
@@ -21,6 +22,7 @@ const DraftOutput = { type: 'object' as const, properties: {
 export const SpecialistOutput = { type: 'object' as const, properties: { result: { oneOf: [
   { type: 'object' as const, properties: {
     artifactId: { type: 'string' as const }, summary: { type: 'string' as const },
+    remaining: { type: 'array' as const, items: { type: 'string' as const } },
   }, required: ['artifactId'], additionalProperties: false },
   DraftOutput,
 ] } }, required: ['result'], additionalProperties: false }
@@ -29,9 +31,13 @@ const ExecutionOutput = { type: 'object' as const, properties: {
 }, required: ['status', 'summary'], additionalProperties: false }
 export function installDelegationTools(deps: CreativeToolsContext) {
   const { ctx, coordinator, tool, admission, projectFor, workspace, document } = deps
-  tool('canvas_specialist', `按批次委派专业任务。正式shots任务先选视频模型，assets生成规格先选图片模型；modelKinds声明其他模型相关任务，宿主自动补必需类型并注入实时能力/对应提示词Skill。换模型用新批次复核。导演/序列/画面归shots，专业角色只保存成果。各角色Skill目录：${JSON.stringify(Object.fromEntries(['story', 'assets', 'shots', 'audio', 'voice', 'review'].map((role) => [role, capabilities(role as 'story').skills])))}`, CreativeTaskSchema.extend(StepNote), async (args, exec) => {
+  tool('canvas_specialist', `按批次委派专业任务。正式shots先选视频模型，assets生成规格先选图片模型并声明imagePurposes：character-multiview/prop-multiview为16:9，scene-panorama为21:9，scene-detail/other按用途。宿主注入本批比例要求、实时能力与族Skill。modelKinds声明其他模型任务；换型/用途用新批复核。专业角色只保存成果。各角色Skill目录：${JSON.stringify(Object.fromEntries(['story', 'assets', 'shots', 'audio', 'voice', 'review'].map((role) => [role, capabilities(role as 'story').skills])))}`, CreativeTaskSchema.extend(StepNote), async (args, exec) => {
     admission(exec)
-    const planningModels = planningKinds(args.role, args.skillNames, args.modelKinds).map((kind) => coordinator.generationModels.pin(exec.agent, kind))
+    const kinds = planningKinds(args.role, args.skillNames, args.modelKinds)
+    if (args.role === 'assets' && kinds.includes('image') && !args.imagePurposes?.length)
+      throw new CanvasError('正式资产生图规格须声明 imagePurposes：人物多视图、物品多视图、场景全景、场景细节或其他用途', 409, 'AGENT_IMAGE_PURPOSE_REQUIRED')
+    if (args.imagePurposes && !kinds.includes('image')) kinds.push('image')
+    const planningModels = kinds.map((kind) => coordinator.generationModels.pin(exec.agent, kind, kind === 'image' ? args.imagePurposes : []))
     const matching = matchingPromptSkills(args.role, planningModels)
     if (args.skillNames?.some((name) => Object.values(MODEL_PROMPT_SKILLS).includes(name) && !matching.includes(name)))
       throw new CanvasError('委派的提示词方法与用户已选模型不匹配', 409, 'AGENT_MODEL_SKILL_MISMATCH')
@@ -44,7 +50,12 @@ export function installDelegationTools(deps: CreativeToolsContext) {
       if (await workspace.root(root, exec.signal) !== cwd) throw new CanvasError('成果交接期间工作区已切换', 409, 'WORKSPACE_CHANGED')
     }
     const key = `${project.id}:specialist:${args.operationId}`, baseRevision = c ? coordinator.canvas.store.state(c.canvasId).graphRevision : null
-    const binding = { projectId: project.id, taskId: args.operationId, sourceIds: args.sourceIds, artifactIds: args.artifactIds, nodeIds: args.nodeIds, assetIds: args.assetIds, skillNames, planningModels }
+    const continuation = args.continuationTaskId ? coordinator.creative.run(project.id, args.continuationTaskId) : undefined
+    if (args.continuationTaskId && (!continuation || continuation.state === 'running' || continuation.id === args.operationId ||
+      continuation.role !== args.role || continuation.artifactOutputIds.some((id) => !args.artifactIds.includes(id))))
+      throw new CanvasError('续接必须核对已结束的同角色原批次，并显式授权其已保存成果', 409, 'CREATIVE_CONTINUATION')
+    const binding = { projectId: project.id, taskId: args.operationId, sourceIds: args.sourceIds, artifactIds: args.artifactIds,
+      nodeIds: args.nodeIds, assetIds: args.assetIds, skillNames, planningModels, handoffRefs: args.handoffRefs }
     const value = await coordinator.specialist(exec.agent, key, { ...args, planningModels }, async () => {
       const state = c ? coordinator.canvas.store.state(c.canvasId) : null
       if (args.nodeIds.some((id) => !state?.graph.nodes.some((n) => n.id === id)) || args.assetIds.some((id) => !state?.assets.some((a) => a.id === id))) throw new CanvasError('专业任务引用的节点或素材不存在')
@@ -59,15 +70,20 @@ export function installDelegationTools(deps: CreativeToolsContext) {
         nodeIds: args.nodeIds, commandCount: 0 })
       await coordinator.collaboration.persist()
       const release = coordinator.prepareChild(id, exec.agent.id, args.role, binding)
+      const referenceReleases: Array<() => void> = []
       let child: Awaited<ReturnType<typeof ctx.subagents.startActivation>> | undefined
       let detach = () => {}
       const abort = () => { void child?.dispose().catch(() => {}) }
       try {
+        for (const ref of args.handoffRefs ?? []) referenceReleases.push(coordinator.handoffs.lease({ rootId: root.id, projectId: project.id, taskId: ref.taskId }, [ref.refId]))
         child = await ctx.subagents.startActivation({ provider: 'spawn', childId: id, delivery: 'caller', signal: exec.signal, label: agentDisplayName(args.role),
           request: { parent: exec.agent, agentPreset: `canvas-${args.role}`, agentOptions: coordinator.route(exec.agent), maxDepth: 1, outputSchema: SpecialistOutput,
             prompt: [{ type: 'text', text: JSON.stringify({
               task: args.task, binding, canvasId: c?.canvasId, revision: baseRevision,
-              completion: { suggestedArtifactId: randomUUID(), instruction: 'taskId仅标识批次。每份成果用独立artifactId；保存后以{"result":{"artifactId":"实际保存回执ID","summary":"简短交接说明"}}结束，不再重复输出全文。尚未保存才返回result内完整草稿。' },
+              completion: { suggestedArtifactId: randomUUID(), instruction: '按自然阶段，每段正文约4000–6000字即保存最小完整成果；后段依赖实际前段ID。用creative_progress检查点记录已保存ID/已完成项/未完成范围，勿等到全文结束才保存。taskId仅标识批次，每份成果用独立artifactId。保存后只以{"result":{"artifactId":"实际保存回执ID","summary":"800字以内","remaining":[]}}结束；有未完成项必须写remaining，不能冒充整批完成。未保存才允许完整草稿交接，宿主保存后仍只回短回执。' },
+              continuation: continuation ? { taskId: continuation.id, state: continuation.state,
+                artifactOutputIds: continuation.artifactOutputIds, checkpoint: continuation.checkpoint, progress: continuation.progress,
+                instruction: '只继续已核实缺口，复用获授成果；原readRanges不算本批已读，不重创已有内容。' } : undefined,
               sources: args.sourceIds.map((id) => { const { sections, ...s } = coordinator.creative.source(project.id, id); return { ...s, sectionCount: sections.length } }),
               artifacts: args.artifactIds.map((id) => { const a = coordinator.creative.artifact(project.id, id); return { id, title: a.draft.title, kind: a.draft.kind, version: a.version, status: a.status, needsReview: a.needsReview } }),
               facts: { nodes: state?.graph.nodes.filter((n) => args.nodeIds.includes(n.id)) ?? [], assets: state?.assets.filter((a) => args.assetIds.includes(a.id)) ?? [] },
@@ -79,8 +95,25 @@ export function installDelegationTools(deps: CreativeToolsContext) {
         exec.signal.addEventListener('abort', abort, { once: true })
         const result = await child.result
         admission(exec)
-        if (result.stopReason !== 'completed' || !result.structured) throw new CanvasError('专业 Agent 未完成有效草稿，请读取已有成果后决定下一批次', 409, 'SPECIALIST_INCOMPLETE')
-        const parsed = SpecialistResultSchema.parse(result.structured), completion = 'result' in parsed ? parsed.result : parsed
+        const parsedResult = SpecialistResultSchema.safeParse(result.structured)
+        if (result.stopReason !== 'completed' || !parsedResult.success) {
+          const progress = coordinator.creative.run(project.id, args.operationId)!
+          const reason = result.stopReason === 'max-tokens' ? 'CHILD_OUTPUT_LIMIT'
+            : result.stopReason === 'completed' ? 'INVALID_STRUCTURED_RESULT' : 'CHILD_INCOMPLETE'
+          const summary = reason === 'CHILD_OUTPUT_LIMIT' ? '子 Agent 输出额度已用完，未完成最终交付。'
+            : reason === 'INVALID_STRUCTURED_RESULT' ? '子 Agent 返回的交付格式无效。' : '子 Agent 已中断或未完成交付。'
+          const value = { taskId: args.operationId, status: 'blocked', completed: false, reason, stopReason: result.stopReason,
+            summary: `${summary}${progress.artifactOutputIds.length ? '已有分段成果保留，请核对后只续接缺口。' : '没有已保存成果，无法恢复未保存的内容。'}`,
+            artifactOutputIds: progress.artifactOutputIds, checkpoint: progress.checkpoint,
+            remaining: progress.checkpoint?.remaining.length ? progress.checkpoint.remaining : ['原任务尚未完成的范围需根据已保存成果核对'],
+            hint: '没有主 Agent 输入超限证据；不要重派原批次，不读取隐藏思考恢复内容。' }
+          coordinator.creative.update(project.id, args.operationId, 'blocked', value.summary, value)
+          await coordinator.creative.persist()
+          coordinator.collaboration.returned(args.operationId, 'blocked', value.summary)
+          await coordinator.collaboration.persist()
+          return value
+        }
+        const parsed = parsedResult.data, completion = 'result' in parsed ? parsed.result : parsed
         const value = await coordinator.serial(async () => {
           await checkWorkspace()
           const progress = coordinator.creative.run(project.id, args.operationId)!
@@ -108,27 +141,38 @@ export function installDelegationTools(deps: CreativeToolsContext) {
               draft, sources: progress.readRanges.slice(0, 100), version: 1, author: agent.id, createdAt: Date.now(), status: 'draft', file })
           }
           await checkWorkspace()
-          const value = { taskId: args.operationId, draft: artifact.draft, artifactId: artifact.id, version: artifact.version,
-            status: artifact.status, sources: artifact.sources, needsReview: artifact.needsReview, file: artifact.file, baseRevision,
-            ...('summary' in completion ? { summary: completion.summary } : {}),
+          const checkpoint = coordinator.creative.run(project.id, args.operationId)!.checkpoint
+          const remaining = [...new Set([...checkpoint?.remaining ?? [], ...('remaining' in completion ? completion.remaining ?? [] : [])])]
+          const value = { ...artifactReceipt(artifact, 'summary' in completion ? completion.summary : undefined), baseRevision,
+            completed: remaining.length === 0, remaining, checkpoint,
             stale: !!c && coordinator.canvas.store.state(c.canvasId).graphRevision !== baseRevision,
-            artifactOutputIds: coordinator.creative.run(project.id, args.operationId)!.artifactOutputIds, planningModels }
-          coordinator.creative.update(project.id, args.operationId, 'completed', '本批次完成；认可状态以成果记录为准', value)
+            artifactOutputIds: coordinator.creative.run(project.id, args.operationId)!.artifactOutputIds,
+            planningModels: planningModels.map(({ kind, modelId, approvalId, fingerprint }) => ({ kind, modelId, approvalId, fingerprint })) }
+          coordinator.creative.update(project.id, args.operationId, value.completed ? 'completed' : 'blocked',
+            value.completed ? '本批次完成；认可状态以成果记录为准' : '已保存部分成果；仍有未完成范围', value)
           await coordinator.creative.persist()
           return value
         })
-        coordinator.collaboration.returned(args.operationId, 'completed', '专业草稿已保存并回传，等待主 Agent 处理及用户认可')
+        coordinator.collaboration.returned(args.operationId, value.completed ? 'completed' : 'blocked', value.completed
+          ? '专业草稿已保存并回传，等待主 Agent 处理及用户认可' : '部分成果已保存，仍有未完成范围')
         await coordinator.collaboration.persist(); return value
       } catch (error) {
-        coordinator.creative.update(project.id, args.operationId, exec.signal.aborted ? 'interrupted' : 'blocked', '本批次未完整完成；已保存分段成果和原文进度，请核对后继续')
+        const reason = error instanceof CanvasError ? error.code : 'SPECIALIST_DELIVERY_FAILED'
+        coordinator.creative.update(project.id, args.operationId, exec.signal.aborted ? 'interrupted' : 'blocked',
+          `本批次未完整完成（${reason}）；请核对实际已保存成果后继续`, { taskId: args.operationId, reason, completed: false,
+            artifactOutputIds: coordinator.creative.run(project.id, args.operationId)?.artifactOutputIds ?? [] })
         await coordinator.creative.persist()
         coordinator.collaboration.returned(args.operationId, exec.signal.aborted ? 'interrupted' : 'blocked', '本批次未完整完成；已有成果与公开过程保留')
         await coordinator.collaboration.persist(); throw error
-      } finally { release(); exec.signal.removeEventListener('abort', abort); detach(); await child?.dispose() }
+      } finally { referenceReleases.forEach((release) => release()); release(); exec.signal.removeEventListener('abort', abort); detach(); await child?.dispose() }
     }, { signal: exec.signal })
     const file = (value as { file?: Parameters<typeof workspace.verify>[1] }).file
     if (file) await workspace.verify(root, file, exec.signal)
     await checkWorkspace()
+    // Old ledgers may contain full drafts. Keep their stored identities; project only a short reply.
+    const legacy = value as { artifactId?: string; draft?: unknown; summary?: string }
+    if (legacy.draft && legacy.artifactId) return { ...artifactReceipt(coordinator.creative.artifact(project.id, legacy.artifactId), legacy.summary),
+      completed: true, baseRevision, legacyReceipt: true }
     return value
   })
   const receiptsFor = (args: ExecutionBatch, canvasId: string) => args.commands.map((command) => ({
@@ -139,6 +183,11 @@ export function installDelegationTools(deps: CreativeToolsContext) {
     if (new Set(args.commands.map((command) => command.input.operationId)).size !== args.commands.length) throw new CanvasError('执行清单中的操作 ID 必须唯一')
     if (args.commands.some((command) => command.input.canvasId && command.input.canvasId !== canvasId)) throw new CanvasError('执行清单不属于受控画布', 409, 'AGENT_SESSION_BUSY')
     if (args.commands.some((command) => command.tool === 'canvas_generate') && !args.allowTts) throw new CanvasError('本批次未获得 FishTTS 授权', 403, 'AGENT_EXECUTION_SCOPE')
+    for (const command of args.commands) if ('sceneRef' in command.input && command.input.sceneRef) {
+      const ref = command.input.sceneRef
+      if ([ref.artifactId, ref.parentCoverageId].some((id) => id && !args.artifactIds.includes(id)))
+        throw new CanvasError('精确执行批次须显式授权场景计划和父全景覆盖回执', 403, 'CREATIVE_SCOPE')
+    }
   }
   const execute = async (args: ExecutionBatch, exec: Parameters<typeof admission>[0], inputRevision?: number) => {
     const c = coordinator.attached(exec.agent); coordinator.assert(exec.agent, c)
@@ -159,12 +208,15 @@ export function installDelegationTools(deps: CreativeToolsContext) {
           return [input.nodeId, input.source, input.target].filter((id): id is string => !!id)
         }), commandCount: args.commands.length })
       await coordinator.collaboration.persist()
-      const binding = { projectId: project.id, taskId: args.operationId, sourceIds: [], artifactIds: args.artifactIds, nodeIds: [], assetIds: [] }
+      const binding = { projectId: project.id, taskId: args.operationId, sourceIds: [], artifactIds: args.artifactIds, nodeIds: [], assetIds: [], handoffRefs: args.handoffRefs }
       const release = coordinator.prepareChild(id, exec.agent.id, 'executor', binding, c, args.commands, args.allowTts, admittedRevision)
       let child: Awaited<ReturnType<typeof ctx.subagents.startActivation>> | undefined
       let detach = () => {}
       const abort = () => { void child?.dispose().catch(() => {}) }
+      const referenceReleases: Array<() => void> = []
       try {
+        for (const ref of args.handoffRefs ?? []) referenceReleases.push(coordinator.handoffs.lease({
+          rootId: coordinator.rootAgent(exec.agent).id, projectId: project.id, taskId: ref.taskId }, [ref.refId]))
         child = await ctx.subagents.startActivation({ provider: 'spawn', childId: id, delivery: 'caller', signal: exec.signal, label: '画布执行',
           request: { parent: exec.agent, agentPreset: 'canvas-executor', agentOptions: coordinator.route(exec.agent), maxDepth: 1, outputSchema: ExecutionOutput,
             prompt: [{ type: 'text', text: JSON.stringify({ task: args.task, binding, control: c, commands: args.commands, allowTts: args.allowTts,
@@ -190,7 +242,7 @@ export function installDelegationTools(deps: CreativeToolsContext) {
         await coordinator.creative.persist()
         coordinator.collaboration.returned(args.operationId, exec.signal.aborted ? 'interrupted' : 'blocked', '执行中断；实际回执保留，不自动重放')
         await coordinator.collaboration.persist(); throw error
-      } finally { coordinator.presentation.endExecutor(id); release(); exec.signal.removeEventListener('abort', abort); detach(); await child?.dispose() }
+      } finally { referenceReleases.forEach((release) => release()); coordinator.presentation.endExecutor(id); release(); exec.signal.removeEventListener('abort', abort); detach(); await child?.dispose() }
     }, { signal: exec.signal, resources: executionResources(args.commands, coordinator.canvas.store.state(c.canvasId).graph) })
   }
   tool('canvas_execute', '按精确清单执行。多个独立新建节点默认分给最多4个实际画布执行实例；有本批引用、布局依赖或混合操作保持顺序。用户明确要求顺序时executionMode=serial。完成以宿主实际回执为准；其他独立任务用canvas_execute_parallel。', ExecutionBatchSchema, async (args, exec) => {

@@ -84,8 +84,9 @@ if (process.argv[2] === 'record') {
           binding: () => ({ projectId: 'offline', taskId: role, sourceIds: [], artifactIds: [], nodeIds: [], assetIds: [], planningModels }) }
         const methods = new CanvasSkills(roleScope.ctx, bound, role)
         await methods.required(reader, signal)
-        if (role === 'main') assert.equal(methods.context(reader), '', 'Main methods and workbooks must remain task-loaded')
         const available = await methods.list(reader, signal)
+        if (role === 'main') assert.deepEqual(available.skills.filter((skill) => skill.loaded).map((skill) => skill.name),
+          ['canvas-stage-user-review'], 'Only the stage-review method is required by default; other main methods remain task-loaded')
         for (const skill of available.skills) for (const path of skill.resources) {
           const family = familyMethods[skill.name]
           planningModels = family ? [{ kind: family[0], modelId: `offline-${family[0]}`, approvalId: 'offline',
@@ -163,7 +164,9 @@ if (process.argv[2] === 'record') {
     const { id } = await configuredCreate.json()
     const graph = await routes.get('/api/canvas/v2/graph').fetch(new Request(`http://localhost/api/canvas/v2/graph?canvas=${id}`))
     assert.equal(graph.status, 200); assert.equal((await graph.json()).graphRevision, 0)
-    assert.equal(routes.size, 47)
+    assert.equal(routes.size, 48)
+    assert.equal((await routes.get('/api/canvas/v2/agent-stage').fetch(
+      new Request('http://localhost/api/canvas/v2/agent-stage?sessionId=offline&operationId=missing'))).status, 404)
     const spaceRoute = routes.get('/api/canvas/v2/agent-space-assets')
     const spaceResponse = await spaceRoute.fetch(new Request('http://localhost/api/canvas/v2/agent-space-assets'))
     assert.equal(spaceResponse.status, 200)

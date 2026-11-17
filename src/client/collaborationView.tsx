@@ -165,13 +165,16 @@ export function CollaborationPanel({ client, sessionId, active = true, requested
 }
 export function installCollaborationDispatch(ctx: Context, face: { client: CollaborationClient; locate?: ViewProps['locate'] },
   wrap: (props: ViewProps & { node: ChatNodeViewProps<'canvas-dispatch'>['node'] }) => React.ReactNode,
-  wrapLauncher: (props: LauncherProps) => React.ReactNode) {
+  wrapLauncher?: (props: LauncherProps) => React.ReactNode) {
   ctx.inject(['uiConversation'], (scope) => {
     scope.effect(() => scope.uiConversation.events.register(canvasDispatchDefinition))
     scope.slots.inject('conversation.chat.node', () => scope.slots.register({ name: 'conversation.chat.node', key: 'canvas-dispatch',
       inject: () => face }, wrap))
+    // ADR-0114: suspended page display; capsules and the collaboration journal stay active.
+    /*
     scope.slots.inject('conversation.input.overlay', () => scope.slots.register({
       name: 'conversation.input.overlay', id: 'dsh-canvas-collaboration', order: 70,
     }, (props) => wrapLauncher({ ...face, sessionId: props.sessionId, useSessionStatus: props.useSessionStatus, useProjection: props.useProjection })))
+    */
   })
 }

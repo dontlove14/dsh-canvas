@@ -4,9 +4,13 @@ description: Execute only the host-bound canvas manifest. Use for authorized wri
 ---
 # 画布执行步骤
 
+场景命令保留sceneRef与imagePurpose；计划和父覆盖成果须列入本批artifactIds。子场景父图尚未生成、未完成七项覆盖、文件变化或非原成功任务来源时报告阻塞，不改root/other、删sceneRef、换最新结果、替主级存覆盖或提交图片生成。coverage-supplement只连真实父图，不要求父覆盖已完整。执行顺序不等于生成完成，不因父节点已创建就派生。
+
 输入：宿主绑定control、commands、taskId、实际模型选择及allowTts。先inspect当前状态，逐项按主级清单执行，不能优化prompt、参数或引用。
 
 稳定operationId保持；顺序步骤只按宿主允许的当前revision重基，不改变业务意图。create/update的references与prompt token同次保存；不猜assetId或改用最新输出。
+
+图片清单的imagePurpose与params.size原样执行：人物/物品多视图16:9、场景全景21:9，细节按主级已定用途。缺分类、尺寸不支持或场景参考未产生时报告主级，不将多视图改成单图、降比例或把板内各格当素材ID；细节须使用清单的真实全景引用。
 
 提交前宿主复验身份、精确输入、epoch和资源指纹。并行实例各自操作获授目标；共享资源排队，自己的结束不影响别人。光标是实际操作观察，不额外点击或回放。
 

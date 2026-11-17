@@ -1,4 +1,16 @@
 .dc-agent-control{display:flex;align-items:center;gap:8px;font-size:12px;white-space:nowrap}
+/* ADR-0115: original-file cards share Harness typography and theme. */
+.dc-chat-artifacts { border: 1px solid var(--dsw-alias-border-primary, #8884); border-radius: 12px; overflow: hidden; margin: 10px 0; max-width: 560px; color: var(--dsw-alias-label-primary); overscroll-behavior-x: contain; }
+.dc-chat-artifacts header { display: flex; justify-content: space-between; gap: 12px; padding: 12px 14px; font-size: 13px; }
+.dc-chat-artifacts header span, .dc-chat-artifact-file small { color: var(--dsw-alias-label-secondary); font-size: 11px; }
+.dc-chat-artifact-file { width: 100%; display: flex; align-items: center; gap: 12px; border: 0; border-top: 1px solid var(--dsw-alias-border-primary, #8883); padding: 14px; color: inherit; background: transparent; text-align: left; cursor: pointer; font: inherit; }
+.dc-chat-artifact-file > span:first-of-type { min-width: 0; flex: 1; display: grid; gap: 5px; }
+.dc-chat-artifact-file strong { overflow-wrap: anywhere; font-size: 13px; font-weight: 600; }
+.dc-chat-artifact-file:hover { background: var(--dsw-alias-interactive-bg-hover, #8881); }
+.dc-chat-artifact-file:focus-visible, .dc-chat-artifacts button:focus-visible { outline: 2px solid currentColor; outline-offset: -3px; }
+.dc-chat-artifact-file:disabled { opacity: .65; cursor: progress; }
+.dc-chat-artifacts p { padding: 0 14px; font-size: 12px; overflow-wrap: anywhere; }
+.dc-chat-artifact-more { margin: 10px 14px; color: inherit; background: transparent; border: 0; cursor: pointer; }
 .dc-chat-reference{border-radius:4px;padding:1px 4px;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-interactive-bg-hover)}
 .dc-agent-control>span{color:var(--dc-muted)}
 .dc-root[data-agent-readonly="true"] .dc-welcome{display:none}

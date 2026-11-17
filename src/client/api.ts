@@ -13,6 +13,7 @@ import type { CanvasControl, AgentSessionState } from '../shared/agent'
 import type { PresentationState, PresentationAck, ViewReport } from '../shared/presentation'
 import type { ChatReference, ChatReferenceChoices, ChatReferenceBrowse } from '../shared/chatReferences'
 import type { ImportMediaItem, MediaImportInput, MediaImportResult } from '../shared/mediaImports'
+import { StageCardSchema, type StageCard } from '../shared/creativeStage'
 export { ApiError } from './resumableUploads'
 
 export class CanvasApi {
@@ -69,6 +70,12 @@ export class CanvasApi {
   }
   state(canvas: string): Promise<CanvasSnapshot> { return this.request('graph', { canvas }) }
   agentSession(sessionId: string): Promise<AgentSessionState> { return this.request('agent-session', { sessionId }) }
+  async stageCard(sessionId: string, operationId: string, signal: AbortSignal, cursor = 0): Promise<StageCard> {
+    return StageCardSchema.parse(await this.request('agent-stage', { sessionId, operationId, cursor: String(cursor) }, { signal, cache: 'no-store' }))
+  }
+  stageOpen(sessionId: string, operationId: string, artifactId: string, signal: AbortSignal): Promise<{ address?: string; canvasId?: string; nodeId?: string }> {
+    return this.request('agent-stage', { sessionId, operationId, artifactId }, { signal, cache: 'no-store' })
+  }
   referenceChoices(sessionId: string, query: string, signal: AbortSignal, browse?: ChatReferenceBrowse): Promise<ChatReferenceChoices> {
     return this.request('agent-reference-choices', { sessionId, query, ...(browse?.view ? { view: browse.view } : {}),
       ...(browse ? { browse: JSON.stringify(browse) } : {}) }, { signal, cache: 'no-store' })

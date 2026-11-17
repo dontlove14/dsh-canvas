@@ -1,5 +1,13 @@
 # 开发交付规则
 
+- 父子场景按[ADR-0118](docs/adr/0118-parent-scene-provenance-and-panorama-coverage.md)：assets保存scenePlan最少共享父级，contained子房间仍可21:9全景。父图实际成功出图、assets/review前一步真实看图并保存四周/顶底/接缝七项sceneCoverage后才派生普通子场景；缺区coverage-supplement可先引用真实父图补区，再重新检查。sceneRef与真实references/token同次保存，执行者明确获授计划/覆盖；来源核原成功task-snapshot与creative-scenes独立意图，不信当前连线/最新图。布局依据与隐藏区明确，专业完整不自动认可，阶段按0117；不改图/DDL/旧任务/成果身份，不自动生成/裁图。
+
+- 多视图与场景全景按[ADR-0116](docs/adr/0116-multiview-assets-and-panorama-model-requirements.md)：人物/物品资产默认16:9同身份多视图；场景21:9四周加顶底覆盖，720°不是投影保证，缺区明确。选型/正式assets规格声明imagePurposes，动态过滤真实比例，混合须满足全部；commands的imagePurpose与size同核，默认采用真实比例预设，旧用途/错误比例不绕过。细节从用户认可真实全景references/token派生，分阶段检查；视频按预算保留必要全景/相关局部，多视图板无格内ID。不自动生成/裁图、猜隐藏区或改图/DDL/历史身份。
+
+- 阶段成果展示按[ADR-0117](docs/adr/0117-stage-reply-boundaries-without-consent-gates.md)：专业/文档/执行关键阶段完成后展示原位置成果卡片并final结束，宿主仅拦同轮下一阶段和阻塞问题。下一条真实用户消息正常接续，不强校验同意措辞、阶段ID/序号或原角色原成果；旧creative_stage_reply仅兼容说明。提问/暂停按内容理解，修订再次结束展示；不自动认可，不改变模型选型/精确执行/TTS/无声权限。预览校验原工作区文件hash并打开右侧原生文档，预览缺口不阻止对话，不重渲染、不迁移图/DDL/历史身份。
+
+- Agent空间暂停与大回执按[ADR-0114](docs/adr/0114-suspended-agent-space-and-bounded-handoffs.md)：注释页面浮卡/准备入口并保留实现、胶囊/日志/光标，暂停0100相关展示。保存/交接短元数据与800字摘要，正式成果优先原文件；正文按2000单位分页，整份大回执超过8KiB用root/project/task精确引用，专业/执行者须本批handoffRefs。主级及全部下游结束后延迟清理，失败/中断/未读24h，活动不清理、正式成果不删除。自然阶段约4–6k字保存检查点，续接原已结束批次的真实缺口；保留子max-tokens/无效格式/实际错误码，不猜主输入超限，不恢复隐藏思考、不重派旧/付费任务，不改图/DDL/历史身份/认可。
+
 - 框选送审与展开收起按[ADR-0113](docs/adr/0113-selected-media-batch-review-and-stack-collapse.md)：顶部原按钮组按真实下载清单去重并冻结，供应商/路径确认后逐项入原队列；通过/处理中/未知跳过，失败沿原任务/组，丢失回执保留原requestId，部分失败不重复已接收项。关闭/隐藏/撤权停止未发项，空历史不回退；任意展开卡片和框选覆盖层均可收起原节点，覆盖层不猜assetId，不改权限/图/DDL/身份。
 
 - 节点右键按[ADR-0112](docs/adr/0112-node-context-actions-and-review-status.md)：保留原按钮/复制，加入对应媒体与堆叠操作；冻结具体nodeId/assetId，核对真实输出，空历史不回退旧素材。审核按当前配置供应商分别显示，通过/处理中禁用，失败沿原任务确认重试，未知先核对；不在菜单点击时直接提交、不改变原权限/图/DDL/身份。
@@ -18,7 +26,7 @@
 
 - Agent 空间同角色展示按[ADR-0103](docs/adr/0103-agent-space-one-figure-per-role.md)：展开办公室和缩小站台均每角色一个形象，无论多少真实并行实例；任一本轮成员实际工作就保持工作，部分结束不重启工作循环，不同角色分别保留。原日志和逐实例画布光标不合并，交接按真实成员映射到稳定角色形象，不重播历史，不改任务/图/DDL。
 
-文档类型：操作指南；负责人：项目维护者 / 开发执行者；最近核对：2026-11-16。
+文档类型：操作指南；负责人：项目维护者 / 开发执行者；最近核对：2026-11-17。
 
 本文件供后续开发执行者进入仓库时读取。完整规则以 [ADR-0021](docs/adr/0021-local-update-and-package-retention.md) 为准，具体操作见[运行指南](docs/operations.md)。每轮修改完成时核对；目标环境、检查或保留规则变化时同步更新。
 
