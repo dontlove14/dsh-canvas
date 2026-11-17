@@ -189,6 +189,35 @@ export function installDelegationTools(deps: CreativeToolsContext) {
         throw new CanvasError('精确执行批次须显式授权场景计划和父全景覆盖回执', 403, 'CREATIVE_SCOPE')
     }
   }
+  const preflightBatch = async (args: ExecutionBatch, exec: Parameters<typeof admission>[0], projectId: string) => {
+    const control = coordinator.attached(exec.agent), state = coordinator.canvas.store.state(control.canvasId)
+    for (const [index, command] of args.commands.entries()) {
+      if (command.tool !== 'canvas_create_node' && command.tool !== 'canvas_update_node') continue
+      const input = command.input
+      if (command.tool === 'canvas_update_node' && !['prompt', 'params', 'modelId'].some((key) => Object.hasOwn(command.input.patch, key)) &&
+        input.references === undefined && input.sceneRef === undefined && input.imagePurpose === undefined) continue
+      const node = command.tool === 'canvas_create_node' ? { id: input.operationId, kind: command.input.kind }
+        : state.graph.nodes.find((node) => node.id === command.input.nodeId)
+      // A mixed batch can create a normal node before updating it; scene parents still need real output.
+      if (!node) {
+        if (input.sceneRef || input.imagePurpose === 'scene-detail' || input.imagePurpose === 'scene-panorama')
+          throw new CanvasError('场景修改目标尚未实际创建，请核对前置回执后准备清单', 409, 'AGENT_SCENE_PLAN_REQUIRED')
+        continue
+      }
+      const references = input.references ?? state.graph.edges.filter((edge) => edge.target === node.id)
+        .map(({ source, assetId }) => ({ source, assetId }))
+      try {
+        admission(exec)
+        await coordinator.scenes.preflight(coordinator.rootAgent(exec.agent), projectId, control.canvasId, node, references,
+          input.sceneRef, input.imagePurpose, workspace, exec.signal, args.artifactIds)
+        admission(exec)
+      } catch (error) {
+        if (error instanceof CanvasError)
+          throw new CanvasError(`执行清单预检失败：第 ${index + 1} 项 ${input.operationId}（${error.code}）。${error.message}。请主级修正缺口后再交接，勿用换 ID/删字段重复探路`, error.status, error.code)
+        throw error
+      }
+    }
+  }
   const execute = async (args: ExecutionBatch, exec: Parameters<typeof admission>[0], inputRevision?: number) => {
     const c = coordinator.attached(exec.agent); coordinator.assert(exec.agent, c)
     const admittedRevision = inputRevision ?? coordinator.canvas.store.state(c.canvasId).graphRevision
@@ -197,6 +226,7 @@ export function installDelegationTools(deps: CreativeToolsContext) {
     const key = `${project.id}:execution-batch:${args.operationId}`
     return coordinator.specialist(exec.agent, key, args, async () => {
       coordinator.videoSound.batch(exec.agent, c, args.commands)
+      await preflightBatch(args, exec, project.id)
       coordinator.creative.begin(project.id, args.operationId, 'executor', args, args.task, [], args.artifactIds)
       await coordinator.creative.persist()
       const id = randomUUID() as typeof exec.agent.id
@@ -230,7 +260,7 @@ export function installDelegationTools(deps: CreativeToolsContext) {
         // Structured claims are advisory. Only the host's exact operation receipts prove completion.
         const receipts = receiptsFor(args, c.canvasId)
         const completed = receipts.every((entry) => entry.receipt !== null)
-        const value = { completed, receipts, stopReason: result.stopReason, summary: result.structured,
+        const value = { completed, receipts, failures: coordinator.executionFailures(agent), stopReason: result.stopReason, summary: result.structured,
           revision: coordinator.canvas.store.state(c.canvasId).graphRevision, taskId: args.operationId }
         coordinator.creative.update(project.id, args.operationId, completed ? 'completed' : 'blocked', completed ? '执行清单全部取得实际回执' : '执行清单部分完成；核对回执后继续，勿重提未知生成', value)
         await coordinator.creative.persist()
@@ -257,6 +287,7 @@ export function installDelegationTools(deps: CreativeToolsContext) {
     // The original key/arguments gate replay before fan-out, including pre-upgrade receipts.
     return coordinator.specialist(exec.agent, key, args, async () => {
       coordinator.videoSound.batch(exec.agent, c, args.commands)
+      await preflightBatch(args, exec, project.id)
       coordinator.creative.begin(project.id, args.operationId, 'executor', args, args.task, [], args.artifactIds)
       await coordinator.creative.persist()
       try {

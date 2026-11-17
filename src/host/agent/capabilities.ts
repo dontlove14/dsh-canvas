@@ -8,7 +8,7 @@ export const VIDEO_PROMPT_SKILLS = ['canvas-seedance-video-prompt', 'canvas-mini
 const sharedTools = ['canvas_inspect', 'canvas_method', 'canvas_skill', 'canvas_skill_resource', 'canvas_view_image', 'canvas_task',
   'creative_project', 'creative_source_index', 'creative_source_read', 'creative_artifact_read', 'creative_handoff_read', 'creative_progress']
 const specialistTools = [...sharedTools, 'creative_artifact_save']
-/** ADR-0104: additions must declare role, methods and real tool authority together. */
+/** ADR-0104/0119: methods never expand authority; host canonicalization and preflight share exact grants. */
 export const AGENT_CAPABILITIES: Record<AgentRole, { skills: string[]; required: string[]; tools: string[]; sceneArtifacts?: readonly ('plan' | 'coverage')[] }> = {
   main: {
     skills: [C1, C2, C3, C4, ...IMAGE_PROMPT_SKILLS, ...VIDEO_PROMPT_SKILLS, 'canvas-production-orchestration', 'canvas-plan-review-and-handoff', 'canvas-execution-manifest-planning', 'canvas-voice-choice-and-audition', 'canvas-task-failure-diagnosis', 'canvas-stage-user-review'],

@@ -1,5 +1,7 @@
 # 开发交付规则
 
+- 执行交接按[ADR-0119](docs/adr/0119-execution-admission-and-scene-preflight.md)：只把省略canvasId与本批受控ID视为等价，写入/回执沿原commands形态，跨画布和其余创作字段仍精确拒绝；报错给差异字段不泄露值。新派发前只读场景预检与写入共用条件，细节用独立detail条目，父图/七项覆盖缺口先处理；普通分支独立，补区不循环阻塞。主级核真实failures/code与回执，不凭summary认定全参数合规或反复换ID/删字段探路，不扩工具/资料权限、不重放旧批次，不改图/DDL/历史身份。
+
 - 父子场景按[ADR-0118](docs/adr/0118-parent-scene-provenance-and-panorama-coverage.md)：assets保存scenePlan最少共享父级，contained子房间仍可21:9全景。父图实际成功出图、assets/review前一步真实看图并保存四周/顶底/接缝七项sceneCoverage后才派生普通子场景；缺区coverage-supplement可先引用真实父图补区，再重新检查。sceneRef与真实references/token同次保存，执行者明确获授计划/覆盖；来源核原成功task-snapshot与creative-scenes独立意图，不信当前连线/最新图。布局依据与隐藏区明确，专业完整不自动认可，阶段按0117；不改图/DDL/旧任务/成果身份，不自动生成/裁图。
 
 - 多视图与场景全景按[ADR-0116](docs/adr/0116-multiview-assets-and-panorama-model-requirements.md)：人物/物品资产默认16:9同身份多视图；场景21:9四周加顶底覆盖，720°不是投影保证，缺区明确。选型/正式assets规格声明imagePurposes，动态过滤真实比例，混合须满足全部；commands的imagePurpose与size同核，默认采用真实比例预设，旧用途/错误比例不绕过。细节从用户认可真实全景references/token派生，分阶段检查；视频按预算保留必要全景/相关局部，多视图板无格内ID。不自动生成/裁图、猜隐藏区或改图/DDL/历史身份。

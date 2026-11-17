@@ -323,6 +323,80 @@ describe('Scene hierarchy and actual panorama coverage', () => {
       { agent, messages: [], signal: new AbortController().signal }, async () => ({}))
     return { agent, call, coverageInput, nextStep }
   }
+  it('rejects invalid scene manifests before spawning and reports the exact missing prerequisite without changing the graph', async () => {
+    const f = await readyScene()
+    f.coordinator.setRoute(f.agent, { provider: 'fixture', model: 'vision' })
+    const spawn = vi.fn(); Object.assign(f.ctx.subagents, { startActivation: spawn })
+    const before = await readFile(join(f.dir, 'creative-scenes.json'), 'utf8')
+    const dispatch = async (input: unknown, artifactIds = [f.artifactId]) => {
+      if (f.coordinator.stages.current(f.agent.id)) await stageUserReply(f)
+      return f.rawCall('canvas_execute', { operationId: randomUUID(), task: '准备真实场景', artifactIds,
+        commands: [{ tool: 'canvas_create_node', input }] })
+    }
+    const missing = childInput(f)
+    const { sceneRef: _ref, ...withoutRef } = missing
+    expect(await dispatch(withoutRef)).toMatchObject({ isError: true, error: { message: expect.stringContaining('AGENT_SCENE_PLAN_REQUIRED') } })
+    expect(await dispatch(missing, [])).toMatchObject({ isError: true, error: { message: expect.stringContaining('显式授权') } })
+    expect(await dispatch(missing)).toMatchObject({ isError: true, error: { message: expect.stringContaining('具体父图') } })
+    expect(await dispatch({ ...missing, imagePurpose: 'scene-detail', sceneRef: { artifactId: f.artifactId, sceneId: f.rootId } }))
+      .toMatchObject({ isError: true, error: { message: expect.stringContaining('独立 detail 条目') } })
+    const assetId = await result(f), r = await reviewer(f, [assetId])
+    await r.call('canvas_view_image', { assetId }); await r.nextStep()
+    const coverage = r.coverageInput(true)
+    expect(await r.call('creative_artifact_save', coverage)).toMatchObject({ isError: false })
+    expect(await dispatch(childInput(f, [assetId], coverage.artifactId), [f.artifactId, coverage.artifactId]))
+      .toMatchObject({ isError: true, error: { message: expect.stringContaining('缺区：ceiling') } })
+    expect(spawn).not.toHaveBeenCalled()
+    expect(f.service.store.state(f.canvasId).graphRevision).toBe(1)
+    expect(f.service.store.state(f.canvasId).graph.nodes).toHaveLength(1)
+    expect(await readFile(join(f.dir, 'creative-scenes.json'), 'utf8')).toBe(before)
+  })
+  it('preflights coverage supplements without a circular coverage gate and rechecks their real write', async () => {
+    const f = await readyScene(), assetId = await result(f)
+    f.coordinator.setRoute(f.agent, { provider: 'fixture', model: 'vision' })
+    const input = childInput(f, [assetId], undefined, f.supplementId)
+    const spawn = vi.fn(async (spec: any) => {
+      const child = await f.child('executor', spec.childId)
+      const result = (async () => {
+        expect(await f.registry.execute({ agent: child, name: 'canvas_create_node',
+          arguments: { ...input, canvasId: f.canvasId }, callId: ToolCallId(randomUUID()), signal: spec.signal }))
+          .toMatchObject({ isError: false, value: { nodeId: input.operationId } })
+        return { stopReason: 'completed', structured: { status: 'completed', summary: '真实补区节点已保存' } }
+      })()
+      return { childId: child.id, result, dispose: async () => f.coordinator.unregister(child) }
+    })
+    Object.assign(f.ctx.subagents, { startActivation: spawn })
+    expect(await f.rawCall('canvas_execute', { operationId: randomUUID(), task: '只准备补区', artifactIds: [f.artifactId],
+      commands: [{ tool: 'canvas_create_node', input }] }))
+      .toMatchObject({ isError: false, value: { completed: true, receipts: [{ receipt: { nodeId: input.operationId } }] } })
+    expect(spawn).toHaveBeenCalledTimes(1)
+    expect(f.service.store.state(f.canvasId).graph.nodes).toHaveLength(2)
+    expect(f.service.store.state(f.canvasId).tasks).toHaveLength(1)
+  })
+  it('keeps a valid parallel scene branch when another branch fails preflight', async () => {
+    const f = await readyScene(), assetId = await result(f)
+    f.coordinator.setRoute(f.agent, { provider: 'fixture', model: 'vision' })
+    const good = childInput(f, [assetId], undefined, f.supplementId), bad = childInput(f, [assetId])
+    const spawn = vi.fn(async (spec: any) => {
+      const child = await f.child('executor', spec.childId)
+      const result = (async () => {
+        expect(await f.registry.execute({ agent: child, name: 'canvas_create_node',
+          arguments: good, callId: ToolCallId(randomUUID()), signal: spec.signal })).toMatchObject({ isError: false })
+        return { stopReason: 'completed', structured: { status: 'completed', summary: '补区准备完成' } }
+      })()
+      return { childId: child.id, result, dispose: async () => f.coordinator.unregister(child) }
+    })
+    Object.assign(f.ctx.subagents, { startActivation: spawn })
+    const tasks = [bad, good].map((input) => ({ operationId: randomUUID(), task: '独立分支', artifactIds: [f.artifactId],
+      commands: [{ tool: 'canvas_create_node', input }] }))
+    expect(await f.rawCall('canvas_execute_parallel', { operationId: randomUUID(), tasks }))
+      .toMatchObject({ isError: false, value: { completed: false, tasks: [
+        { status: 'blocked', reason: expect.stringContaining('AGENT_SCENE_COVERAGE_REQUIRED') },
+        { status: 'completed', value: { completed: true, receipts: [{ receipt: { nodeId: good.operationId } }] } },
+      ] } })
+    expect(spawn).toHaveBeenCalledTimes(1)
+    expect(f.service.store.state(f.canvasId).graph.nodes).toHaveLength(2)
+  })
   it('does not create child panoramas before real parent output, or accept unrelated generated images', async () => {
     const f = await readyScene()
     expect(await f.call('canvas_create_node', childInput(f))).toMatchObject({ isError: true })
@@ -1366,7 +1440,7 @@ describe('Creative project sources and scoped delegation', () => {
     const model = await configureGeneration(f); await chooseGeneration(f, model)
     const nodeId = randomUUID(), commands: ExecutionCommand[] = [
       { tool: 'canvas_create_node', input: { operationId: nodeId, revision: 0, kind: 'image-generation', title: '单图', prompt: '中文画面', modelId: model.id } },
-      { tool: 'canvas_update_node', input: { operationId: randomUUID(), revision: 0, nodeId, patch: { title: '已调整' } } },
+      { tool: 'canvas_update_node', input: { operationId: randomUUID(), revision: 0, canvasId: f.canvasId, nodeId, patch: { title: '已调整' } } },
     ]
     let spawns = 0
     Object.assign(f.ctx.subagents, { startActivation: async (spec: any) => {
@@ -1374,8 +1448,18 @@ describe('Creative project sources and scoped delegation', () => {
       const child = await f.child('executor', spec.childId)
       const result = (async () => {
         const call = (tool: string, input: unknown) => f.registry.execute({ agent: child, name: tool, arguments: input, callId: ToolCallId(randomUUID()), signal: spec.signal })
-        expect(await call('canvas_create_node', { ...commands[0].input, prompt: '自行改方向' })).toMatchObject({ isError: true })
-        for (const command of commands) expect(await call(command.tool, { ...command.input, revision: f.service.store.state(f.canvasId).graphRevision })).toMatchObject({ isError: false })
+        const denied = await call('canvas_create_node', { ...commands[0].input, prompt: '自行改方向' })
+        expect(denied).toMatchObject({ isError: true, error: { message: expect.stringContaining('不一致字段：prompt') } })
+        expect(JSON.stringify(denied)).not.toContain('自行改方向')
+        expect(await call('canvas_create_node', { ...commands[0].input, canvasId: randomUUID() }))
+          .toMatchObject({ isError: true, error: { message: expect.stringContaining('不能跨画布') } })
+        expect(await call('canvas_create_node', { ...commands[0].input, operationId: randomUUID() }))
+          .toMatchObject({ isError: true, error: { message: expect.stringContaining('未列入本批') } })
+        for (const [index, command] of commands.entries()) {
+          const { canvasId: _canvasId, ...input } = command.input
+          expect(await call(command.tool, { ...input, ...(index === 0 ? { canvasId: f.canvasId } : {}),
+            revision: f.service.store.state(f.canvasId).graphRevision })).toMatchObject({ isError: false })
+        }
         expect(f.coordinator.presentation.current(f.canvasId)).toMatchObject({ sessionId: f.agent.id, nodeIds: [nodeId] })
         expect(f.registry.get('ask_user_question', child)).toBeUndefined()
         return { stopReason: 'completed', structured: { status: 'completed', summary: '清单完成' }, output: [] }
@@ -1384,6 +1468,10 @@ describe('Creative project sources and scoped delegation', () => {
     } })
     const args = { operationId: randomUUID(), task: '单图准备并改名', commands }
     expect(await f.call('canvas_execute', args)).toMatchObject({ isError: false, value: { completed: true, revision: 2, receipts: [{ tool: 'canvas_create_node' }, { tool: 'canvas_update_node' }] } })
+    const project = f.coordinator.creative.project(f.agent.id, await realpath(f.dir), f.canvasId, 'Agent test')
+    expect((f.coordinator.creative.run(project.id, args.operationId)?.result as any).failures)
+      .toEqual([{ tool: 'canvas_create_node', operationId: nodeId, code: 'AGENT_EXECUTION_SCOPE' },
+        { tool: 'canvas_create_node', operationId: expect.any(String), code: 'AGENT_EXECUTION_SCOPE' }])
     expect(await f.call('canvas_execute', args)).toMatchObject({ isError: false, value: { completed: true } })
     expect(spawns).toBe(1)
     expect(f.coordinator.collaboration.task(f.agent.id, args.operationId)).toMatchObject({

@@ -1,5 +1,7 @@
 # 运行、配置与排障指南
 
+0.2.164只统一省略canvasId与本批正确受控ID，回执保持原commands输入；不同画布与其余创作字段仍严格拒绝。新批次启动执行Agent前预检sceneRef、用途、计划/覆盖授权与真实父图；错误附命令序号/原ID/错误码及实际缺区，补图节点不循环阻塞。执行回执的failures提供宿主实际拒绝码，不能只信summary认定全部参数合规；先补真实缺口，不换ID或删场景字段反复探路。旧批次/成果/画布不自动修补或重派，五种工具及原角色权限保持。沿web/3080完整check、双构建、48路由及同包安装核验，163包保留至164加载成功；用户手验538–540。见[ADR-0119](adr/0119-execution-admission-and-scene-preflight.md)。
+
 0.2.163场景父子派生以scenePlan、真实成功父图和七项sceneCoverage为依据；creative-scenes.json新增独立意图记录，必须随creative-projects.json及原成果一起停机备份。记录损坏恢复有效备份，不删除数据来解除校验；缺父图/覆盖先完成原图或精确补区，不重派旧任务。37份既有Skill更新场景方法及精确授权，实例上图片/视频仍用户点击；沿web/3080完成check、双构建、48路由与同包安装核验，162包保留至163成功，用户手验531–537。见[ADR-0118](adr/0118-parent-scene-provenance-and-panorama-coverage.md)。
 
 0.2.162关键阶段完成后结束回复并展示原成果卡片，下一条用户消息正常接续，无需阶段确认口令。creative-stages.json纳入停机备份，重启不自动派发任务；旧creative_stage_reply仅返回兼容说明，不核措辞/消息序号/成果hash，不改认可。37份Skill中主级canvas-stage-user-review每轮必备；模型选型、精确执行、TTS和无声权限保持。文件修改/删除/工作区变化会拒绝原预览，普通对话仍可继续。沿web/3080完成check、双构建、48条路由及同包安装加载核验，161包保留至162成功，用户手验526–530，旧517–518的强确认预期由本轮替代。见[ADR-0117](adr/0117-stage-reply-boundaries-without-consent-gates.md)。

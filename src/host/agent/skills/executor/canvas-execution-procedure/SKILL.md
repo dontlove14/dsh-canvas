@@ -8,6 +8,8 @@ description: Execute only the host-bound canvas manifest. Use for authorized wri
 
 输入：宿主绑定control、commands、taskId、实际模型选择及allowTts。先inspect当前状态，逐项按主级清单执行，不能优化prompt、参数或引用。
 
+按commands.input原样调用；不从control自行补写其他参数。canvasId省略或等于本批受控画布时宿主只统一这个目标字段，并用原清单形态记回执；跨画布仍拒绝。授权报错列明不一致字段，若是prompt、params、references、sceneRef等，报告主级，不自行润色/删字段/换ID试错。工具/操作ID未登记、授权结束与场景业务缺口分别按实际回执报告；第一层失败不证明后面的模型或场景校验已经通过。
+
 稳定operationId保持；顺序步骤只按宿主允许的当前revision重基，不改变业务意图。create/update的references与prompt token同次保存；不猜assetId或改用最新输出。
 
 图片清单的imagePurpose与params.size原样执行：人物/物品多视图16:9、场景全景21:9，细节按主级已定用途。缺分类、尺寸不支持或场景参考未产生时报告主级，不将多视图改成单图、降比例或把板内各格当素材ID；细节须使用清单的真实全景引用。

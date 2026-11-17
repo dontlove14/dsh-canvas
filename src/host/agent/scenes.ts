@@ -149,8 +149,12 @@ export class AgentScenes {
     if (!ref.parentCoverageId) return fail('派生前须完成父全景四周、顶底及接缝检查', 'AGENT_SCENE_COVERAGE_REQUIRED')
     const result = this.creative.artifact(projectId, ref.parentCoverageId), coverage = result.sceneCoverage, evidence = result.sceneEvidence
     if (!coverage || !evidence || result.status === 'rejected' || result.needsReview || coverage.planArtifactId !== artifact.id ||
-      coverage.sceneId !== parent.id || evidence.canvasId !== canvasId || !completeCoverage(coverage))
+      coverage.sceneId !== parent.id || evidence.canvasId !== canvasId)
       return fail('父全景覆盖缺失或尚有缺区，先检查或补图；21:9不等于720°', 'AGENT_SCENE_COVERAGE_REQUIRED')
+    if (!completeCoverage(coverage)) {
+      const missing = Object.entries(coverage.checks).filter(([, check]) => check.status !== 'covered').map(([area]) => area)
+      return fail(`父全景覆盖尚不完整，缺区：${missing.join('、')}；先完成已声明的覆盖补图和真实检查，不能改 root/other 或删除 sceneRef 绕过`, 'AGENT_SCENE_COVERAGE_REQUIRED')
+    }
     await workspace.verify(root, result.file, signal)
     if (coverage.imageAssetIds.some((id) => !ids.includes(id)) || ids.some((id) => !coverage.imageAssetIds.includes(id)))
       return fail('父图清单须与实际覆盖回执一致，不能混入其他场景或换图')
@@ -159,8 +163,11 @@ export class AgentScenes {
         return fail('已检查的父图内容已变化，须重新检查', 'AGENT_SCENE_COVERAGE_STALE')
     }
   }
-  async prepare(root: Agent, projectId: string, canvasId: string, node: CanvasNode, references: readonly { source: string; assetId: string }[],
-    explicit: SceneRef | undefined, purpose: ImagePurpose | undefined, workspace: AgentWorkspace, signal: AbortSignal, granted?: readonly string[]) {
+  /** Shared read-only admission for delegation and the final write; it never saves scene intents. */
+  async preflight(root: Agent, projectId: string, canvasId: string, node: Pick<CanvasNode, 'id' | 'kind'>,
+    references: readonly { source: string; assetId: string }[], explicit: SceneRef | undefined, purpose: ImagePurpose | undefined,
+    workspace: AgentWorkspace, signal: AbortSignal, granted?: readonly string[]) {
+    signal.throwIfAborted()
     const previous = this.latest(root.id, canvasId, node.id), ref = explicit ?? previous?.ref
     if (!ref) {
       if (purpose === 'scene-panorama' || purpose === 'scene-detail') return fail('场景生图必须绑定结构化sceneRef，不能独立创建多个同源房间', 'AGENT_SCENE_PLAN_REQUIRED')
@@ -170,17 +177,25 @@ export class AgentScenes {
     if (previous && explicit && (previous.ref.sceneId !== explicit.sceneId || previous.ref.artifactId !== explicit.artifactId))
       return fail('既有场景节点不能改成另一场景身份，请创建新节点')
     const { artifact, scene } = this.plan(projectId, ref)
-    if (purpose && purpose !== scene.imagePurpose) return fail('imagePurpose与场景计划不一致，不能用other绕过')
+    if (purpose && purpose !== scene.imagePurpose)
+      return fail(`imagePurpose与场景计划不一致：目标场景是 ${scene.imagePurpose}；细节图须在专业计划中声明独立 detail 条目并指向真实全景父级，不能复用根场景 ID 或用 other 绕过`)
     if (granted && [ref.artifactId, ref.parentCoverageId].some((id) => id && !granted.includes(id)))
       return fail('场景计划及覆盖回执须显式授权给本批执行者', 'CREATIVE_SCOPE')
     await workspace.verify(root, artifact.file, signal)
     await this.parent(root, projectId, canvasId, artifact, scene, ref, workspace, signal)
+    if ((ref.parentAssetIds ?? []).some((id) => !references.some((reference) => reference.assetId === id)))
+      return fail('父场景真实图片须通过references和提示词@标签同次连入')
+    return { artifact, scene, ref }
+  }
+  async prepare(root: Agent, projectId: string, canvasId: string, node: CanvasNode, references: readonly { source: string; assetId: string }[],
+    explicit: SceneRef | undefined, purpose: ImagePurpose | undefined, workspace: AgentWorkspace, signal: AbortSignal, granted?: readonly string[]) {
+    const checked = await this.preflight(root, projectId, canvasId, node, references, explicit, purpose, workspace, signal, granted)
+    if (!checked) return undefined
+    const { artifact, scene, ref } = checked
     const state = this.service.store.state(canvasId), model = this.service.store.listModels().find((model) => model.id === node.modelId)
     if (!model) return fail('场景模型不可用')
     if (scene.parentId && (!model.capabilities.referenceKinds.includes('image') || model.capabilities.maxReferences < references.length))
       return fail('所选模型无法容纳真实父图参考，请重新选型或调整经过核验的覆盖方案', 'AGENT_SCENE_MODEL_REQUIRED')
-    if ((ref.parentAssetIds ?? []).some((id) => !references.some((reference) => reference.assetId === id)))
-      return fail('父场景真实图片须通过references和提示词@标签同次连入')
     const mentions = new Set(promptParts(node.prompt).flatMap((part) => part.kind === 'mention' ? [part.assetId] : []))
     if (references.some((ref) => !mentions.has(ref.assetId))) return fail('场景参考须逐份用真实@标签说明用途')
     const generationHash = sceneGenerationHash(node, references.map((ref) => ref.assetId), state)

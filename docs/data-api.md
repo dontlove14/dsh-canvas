@@ -57,14 +57,14 @@
 | creative_progress | 专业；progress最多2000字 | 保存批次进度；不表示完成 |
 | creative_artifact_decide | main；artifactId、approved/rejected、userDecision | 记录用户认可/拒绝；主自检不等于用户认可 |
 | canvas_specialist | main；operationId、role、task、sourceIds/artifactIds/nodeIds/assetIds各最多100 | taskId、实际artifactId、draft/sources/version/status/needsReview/file/baseRevision/stale/artifactOutputIds；已保存成果核验后交接，失败批次不自动重spawn |
-| canvas_execute | main；operationId、task、1–100项{tool,input}、artifactIds、allowTts默认false、executionMode可选auto/serial | completed、原序实际receipts、revision、taskId；独立create默认分组时加dispatch；子级自报不作为完成证据 |
+| canvas_execute | main；operationId、task、1–100项{tool,input}、artifactIds、allowTts默认false、executionMode可选auto/serial | completed、原序实际receipts、revision、taskId；单实例附failures（tool/operationId/code）；独立create默认分组时加dispatch；子级自报不作为完成证据 |
 | canvas_execute_parallel | main；operationId、2–16项ExecutionBatch加dependsOn | 逐任务completed/blocked/interrupted与原批回执；独立实例并行，冲突 / 前置依赖排队 |
 
 最小长文流程：`creative_source_import({path:"原文.txt"})` → `canvas_specialist({operationId,role:"story",task:"先分析第一单元并保留未读进度",sourceIds:[sourceId]})` → `creative_artifact_read({artifactId})` → 用户认可后记录decide。工作区原生@仍由Harness处理，不新增文件候选器。
 
 0.2.118专业完成优先`structured_output({result:{artifactId,summary}})`，ID必须为本批次实际保存的最终产出；不能仅引用获授上游成果。summary可选、最多2000字符。未保存时返回result内完整CreativeDraft，宿主先精确匹配本批次已有draft，匹配复用，否则独立UUID另存。仍接收旧平铺draft；旧成果混用ID不改写。新保存使用批次ID返回409 ARTIFACT_ID_IS_TASK；缺失/修改文件返回FILE_COLLISION，切工作区返回WORKSPACE_CHANGED，不通过重新保存恢复。成功批次重试不spawn、不再写文件。主级读取或依赖使用回执artifactId，taskId仅用于批次进度。详见[ADR-0088](adr/0088-saved-artifact-handoff-and-independent-identity.md)。
 
-最小节点流程：main先canvas_open，必要时canvas_select_model；`canvas_execute({operationId,task:"准备单图",commands:[{tool:"canvas_create_node",input:{operationId:nodeId,revision,kind:"image-generation",title:"单图",prompt:"中文提示词",modelId}}]})`；确认completed及实际回执后main调用canvas_handoff_generation。create/update/connect/import/generate只在执行预设注册；create等原输入Schema/服务校验保持。子级只能更新CAS revision/note，其他意图需完全匹配主级清单。FishTTS额外要求allowTts=true，图片/视频生成仍拒绝。
+最小节点流程：main先canvas_open，必要时canvas_select_model；`canvas_execute({operationId,task:"准备单图",commands:[{tool:"canvas_create_node",input:{operationId:nodeId,revision,kind:"image-generation",title:"单图",prompt:"中文提示词",modelId}}]})`；确认completed及实际回执后main调用canvas_handoff_generation。create/update/connect/import/generate只在执行预设注册；create等原输入Schema/服务校验保持。子级只能更新CAS revision/note；省略canvasId与本批正确受控ID由宿主等价处理并还原原输入记回执，显式不同画布和其余意图仍精确匹配。新场景批次派发前共用只读preflight，核场景用途/计划授权/真实父图/七项覆盖；细节须独立detail条目，不用根场景ID伪填父图。授权失败只显示差异字段不显示值，宿主failures只给真实tool/operationId/code。FishTTS额外要求allowTts=true，图片/视频生成仍拒绝。见[ADR-0119](adr/0119-execution-admission-and-scene-preflight.md)。
 
 关键错误：403 SOURCE_FORBIDDEN / CREATIVE_SCOPE / SOURCE_UNREAD / AGENT_EXECUTION_SCOPE；409 SOURCE_STALE / REQUEST_REUSED / SPECIALIST_INCOMPLETE / AGENT_CONTROL_REVOKED / FILE_COLLISION；413 SOURCE_TOO_LARGE；415 SOURCE_FORMAT / SOURCE_ENCODING；503 CREATIVE_STATE_INVALID。缺口/中断保留实际进度，以新批次ID续作，不能重提未知付费任务。旧agent-ledger v1和存量数据保持兼容，新creative-projects v1独立保存。
 

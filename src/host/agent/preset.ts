@@ -120,8 +120,12 @@ export function apply(ctx: Context, input: { role?: AgentMember['role'] } = {}) 
         coordinator.session(exec.agent.id)
         if (coordinator.member(exec.agent).role !== role) throw new CanvasError('工具与真实角色不匹配', 403, 'AGENT_FORBIDDEN')
         exec.signal.throwIfAborted()
-        const parsed = schema.parse(raw)
+        let parsed = schema.parse(raw)
         if (parsed && typeof parsed === 'object') Reflect.deleteProperty(parsed, 'note')
+        if (role === 'executor' && Object.hasOwn(EXECUTION_SCHEMAS, name)) {
+          try { parsed = coordinator.executionInput(exec.agent, name, parsed) }
+          catch (error) { coordinator.executionFailed(exec.agent, name, parsed, error); throw error }
+        }
         const blocked = role === 'main' && !STAGE_TOOLS.includes(name) && coordinator.stages.blocked(exec.agent.id, name)
         if (blocked) throw new CanvasError(blocked, 409, 'CREATIVE_STAGE_AWAITING_USER')
         const ticket = role === 'main' ? coordinator.stages.begin(exec.agent.id, name, parsed as Record<string, any>, exec.callId,
@@ -177,6 +181,10 @@ export function apply(ctx: Context, input: { role?: AgentMember['role'] } = {}) 
               uuid({ rootId: root.id, projectId: project.id, tool: name, callId: exec.callId }) }, value, () => admission(exec as BoundExec))
         }
         return value
+        } catch (error) {
+          if (role === 'executor' && Object.hasOwn(EXECUTION_SCHEMAS, name))
+            coordinator.executionFailed(exec.agent, name, parsed, error)
+          throw error
         } finally {
           if (ticket && !ticket.replay) {
             // Even a failed/cancelled final handoff may have saved real partial artifacts.

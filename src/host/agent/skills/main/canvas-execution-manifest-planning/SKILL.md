@@ -12,6 +12,10 @@ description: Build exact authorized canvas execution manifests. Use before any w
 
 场景create/update清单使用sceneRef{artifactId,sceneId,parentAssetIds?,parentCoverageId?}和计划imagePurpose。artifactId是已保存scenePlan；普通子场景的parentCoverageId是七项完整实际检查，parentAssetIds冻结同一检查图片集。批次artifactIds同时授权计划与覆盖成果，真实references/token同次写入。根先出真实结果再准备子节点，不把父/子待生成条目塞入一次独立并行新建；coverage-supplement可在父缺区时引用真实父图先准备。宿主创建、修改、连线和交接复核原任务快照与文件，不以当前连线伪造生成来源。
 
+scene-detail必须对应计划中的独立detail条目，parentId指向真实全景；不能把根场景sceneId配上parentAssetIds/parentCoverageId充当细节。已有全景可在新专业计划明确existingSource后复用，不改历史场景身份。七项缺区仍须补区和新检查，不把所有场景改root、改other或删sceneRef避开条件。
+
+宿主在启动执行实例前逐项只读预检场景条件，报错包含命令序号、operationId和实际错误码。缺sceneRef先补专业计划及授权；用途不一致先补对应细节条目；父图未就绪或缺区先处理真实父图/覆盖。只修报告的缺口；未进入后续校验不能声称模型、参考或全部输入已通过。省略canvasId与填写本批受控画布ID由宿主视为同一目标并还原原清单输入用于回执；不同画布仍拒绝，不能认为其他字段也可自由补写。
+
 1. **读当前基准**：核对真实画布、用户控制、目标节点、现有prompt/参数/引用与获授素材。已存artifactId标明规格依据，但不凭文档显示名当nodeId/assetId；人工修改后先比对新目标，不能旧稿覆盖新内容。
 2. **逐项确定变化**：每项写目标、要改字段、保持项和依赖。更新仅写实际需要的patch字段；需要修改prompt/references时同次写真实边和对应token，保留仍需要的原引用。不传无关旧参数或用空值清掉未指定内容。
 3. **使用真实调用形状**：批次字段为operationId/task/commands/artifactIds，按需executionMode与allowTts；每项是`{tool,input}`，input内有独立operationId、revision及该工具完整参数。只使用工具目录中的共享契约，不增加临时manifest字段、任意工具、占位UUID或外部job/REF编号。
@@ -39,7 +43,7 @@ FishTTS清单核对当前声音/参考、新朗读文本、数量与授权；all
 
 ## 交付与阻塞
 
-交付完整commands、实际来源artifactIds、依赖和执行方式、TTS是否获授、预期每项回执与未决。回执按原命令顺序核对tool/input.operationId、实际nodeId/taskId和revision；全部有实际回执才说明整批完成。缺失项交回主级核对，已有成功项不重复。
+交付完整commands、实际来源artifactIds、依赖和执行方式、TTS是否获授、预期每项回执与未决。回执按原命令顺序核对tool/input.operationId、实际nodeId/taskId和revision；全部有实际回执才说明整批完成。缺失项连同宿主failures的tool/operationId/code交回主级核对，已有成功项不重复。主级不能只根据子级summary把业务阻塞归为宿主Bug，也不因同一句授权报错而反复换ID探路。
 
 检查批次/命令ID唯一、输入符合当前工具契约、patch仅含授权变化、引用与prompt同次对应、未来ID已实际产生、模型/声音/TTS决定有效。检查原回执后才判断缺失范围，不以完成自述替代实际结果。
 

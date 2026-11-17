@@ -182,3 +182,5 @@ Agent 空间展开与缩小同角色共用一个形象、任一成员工作即�
 阶段结束展示原成果、下一条消息正常接续、旧确认工具兼容及取消同意措辞门槛见[ADR-0117](0117-stage-reply-boundaries-without-consent-gates.md)（已采纳；0.2.162；2026-11-17）。
 
 同套房/楼内房间先父图真实出图、结构化层级、四周/顶底/接缝七项覆盖、缺区补图与原任务来源见[ADR-0118](0118-parent-scene-provenance-and-panorama-coverage.md)（已采纳；0.2.163；2026-11-17）。
+
+同目标canvasId等价、原清单回执、授权差异字段、宿主失败码及派发前只读场景预检见[ADR-0119](0119-execution-admission-and-scene-preflight.md)（已采纳；0.2.164；2026-11-17）。

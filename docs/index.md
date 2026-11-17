@@ -1,5 +1,9 @@
 # 文档导航与维护约定
 
+执行清单统一受控画布目标、原输入回执和派发前场景预检见[ADR-0119](adr/0119-execution-admission-and-scene-preflight.md)；0.2.164人工验收538–540。
+
+新增“后期”子 Agent 与固定版本 ffmpeg-skill 原代码集成的待审方案见[后期集成提案](proposals/post-production-agent-and-vendored-ffmpeg-skill-v0.1.md)。该文档为规划，尚未改变运行能力、依赖或已安装版本。
+
 堆叠按最上层媒体定尺寸、临时测量与节点 / 历史编辑锚点一致见[ADR-0097](adr/0097-stack-size-from-top-media.md)；0.2.134人工验收423–426。
 
 整排节点移出 / 移入视野的通知顺序、共享观察函数和回归见[ADR-0096](adr/0096-latest-element-visibility-notifications.md)；0.2.133人工验收419–422。
@@ -20,7 +24,7 @@ Agent 空间命名与权限见[ADR-0093](adr/0093-agent-space-name-and-integrati
 
 主Agent统筹、专业创作、同级执行子Agent和持久原文/成果/进度见[ADR-0086](adr/0086-creative-projects-and-scoped-canvas-executor.md)；工具参考见[数据接口](data-api.md)，新增验收见[手动清单](manual-tests.md)。
 
-文档类型：参考；负责人：项目维护者；最近核对：2026-11-03；复核周期：每次发布，最迟每月一次。
+文档类型：参考；负责人：项目维护者；最近核对：2026-11-17；复核周期：每次发布，最迟每月一次。
 
 本目录描述 SQLite / 多画布版本的当前实现。ADR-0001–0012 保留首版补录，0013–0017 记录存储 / Runtime 实施，0018 记录项目列表与编辑器导航；历史实现已标注替代关系。
 

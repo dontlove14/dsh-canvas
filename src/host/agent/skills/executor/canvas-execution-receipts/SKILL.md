@@ -6,6 +6,8 @@ description: Reconcile exact operation receipts and blocked execution. Use after
 
 输入：原commands、稳定operationId与实际工具/宿主回执。按原命令顺序整理tool、operationId、实际nodeId/taskId、revision和缺失项。
 
+宿主返回failures记录实际拒绝的tool/operationId/code，不含提示词或供应商原始错误。主级必须同时核对这些记录和工具报错，不能只信summary。AGENT_EXECUTION_SCOPE是清单/目标/授权校验，AGENT_SCENE_PLAN_REQUIRED是缺计划/绑定，AGENT_SCENE_COVERAGE_REQUIRED是父图缺区，AGENT_SCENE_SOURCE_INVALID是用途/来源不匹配；只有实际成功回执才证明写入。未到达业务校验时不能声称“所有参数合规”。此前失败后已有真实成功回执仍按成功项保留，不为清空failures重派。
+
 completed只在全部命令取得实际回执时成立；结构化自述仅建议。未知/失败/中断批次先查询原key/input和原任务，不新建ID重派、不重提付费生成。
 
 例：三项操作有两条回执，交blocked并列第三项缺口；不能因为图中似乎有节点就声称第三项已提交。任务已接受但返回中断时读取原任务身份，不重复生成。

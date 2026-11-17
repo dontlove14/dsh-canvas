@@ -43,7 +43,8 @@ export class CanvasAgentCoordinator extends Service {
   readonly stages: CreativeStages
   readonly collaboration: AgentCollaboration
   private bindings = new Map<string, CreativeBinding>()
-  private executions = new Map<string, { control: CanvasControl; commands: ExecutionCommand[]; allowTts: boolean; inputRevision: number; fingerprints: Map<string, string> }>()
+  private executions = new Map<string, { control: CanvasControl; commands: ExecutionCommand[]; allowTts: boolean; inputRevision: number; fingerprints: Map<string, string>;
+    failures: Array<{ tool: string; operationId: string; code: string }> }>()
   readonly executionScheduler: ExecutionScheduler
   private prepared = new Map<string, { rootId: string; role: AgentMember['role']; binding: CreativeBinding; control?: CanvasControl; commands?: ExecutionCommand[]; allowTts: boolean; inputRevision?: number }>()
   private members = new Map<string, AgentMember>()
@@ -197,7 +198,7 @@ export class CanvasAgentCoordinator extends Service {
     const state = this.canvas.store.state(control.canvasId), resources = executionResources(commands, state.graph)
     const fingerprints = new Map([...new Set([...resources.read, ...resources.write])].filter((key) => key !== '*')
       .map((key) => [key, resourceFingerprint(key, state.graph, state.assets)]))
-    this.executions.set(agent.id, { control: structuredClone(control), commands: structuredClone(commands), allowTts, fingerprints, inputRevision: inputRevision ?? state.graphRevision })
+    this.executions.set(agent.id, { control: structuredClone(control), commands: structuredClone(commands), allowTts, fingerprints, inputRevision: inputRevision ?? state.graphRevision, failures: [] })
     const binding = this.bindings.get(agent.id)
     if (binding) this.presentation.startExecutor(agent.id, control, binding.taskId)
   }
@@ -217,13 +218,42 @@ export class CanvasAgentCoordinator extends Service {
     for (const key of executionResources([command], state.graph).write) if (key !== '*')
       grant.fingerprints.set(key, resourceFingerprint(key, state.graph, state.assets))
   }
-  assertExecution(agent: Agent, tool: string, input: unknown) {
+  /** Canonicalize only the already-bound canvas identity; retain the original receipt intent. */
+  executionInput<T>(agent: Agent, tool: string, input: T): T {
     const grant = this.executions.get(agent.id)
-    if (!grant || this.member(agent).role !== 'executor' ||
-      !grant.commands.some((command) => command.tool === tool && hash(executionIntent(command.input)) === hash(executionIntent(input))) ||
-      (tool === 'canvas_generate' && !grant.allowTts)) throw new CanvasError('操作超出主 Agent 的明确执行清单', 403, 'AGENT_EXECUTION_SCOPE')
+    if (!grant || this.member(agent).role !== 'executor')
+      throw new CanvasError('画布执行授权不存在或已结束，请主 Agent 核对原批次', 403, 'AGENT_EXECUTION_SCOPE')
+    const actual = input as Record<string, unknown>
+    const command = grant.commands.find((command) => command.tool === tool && command.input.operationId === actual.operationId)
+    if (!command) throw new CanvasError('该工具或操作 ID 未列入本批执行清单，请主 Agent 核对原清单', 403, 'AGENT_EXECUTION_SCOPE')
+    if ((actual.canvasId !== undefined && actual.canvasId !== grant.control.canvasId) ||
+      (command.input.canvasId !== undefined && command.input.canvasId !== grant.control.canvasId))
+      throw new CanvasError('canvasId 与本批受控画布不一致，不能跨画布执行', 403, 'AGENT_EXECUTION_SCOPE')
+    const expected = executionIntent(command.input), received = executionIntent(input)
+    // A correct explicit canvasId and its omission describe the same host-held target.
+    delete expected.canvasId; delete received.canvasId
+    if (hash(expected) !== hash(received)) {
+      const fields = [...new Set([...Object.keys(expected), ...Object.keys(received)])]
+        .filter((key) => hash({ value: expected[key] }) !== hash({ value: received[key] })).slice(0, 12)
+      throw new CanvasError(`操作超出主 Agent 的明确执行清单；不一致字段：${fields.join('、')}。请按原清单执行，不能改参数或换 ID 探路`, 403, 'AGENT_EXECUTION_SCOPE')
+    }
+    if (tool === 'canvas_generate' && !grant.allowTts)
+      throw new CanvasError('本批执行清单未授权 FishTTS 生成', 403, 'AGENT_EXECUTION_SCOPE')
     this.assert(agent, grant.control)
+    const canonical = structuredClone(command.input)
+    canonical.revision = actual.revision as number
+    delete canonical.note
+    return canonical as T
   }
+  assertExecution(agent: Agent, tool: string, input: unknown) { this.executionInput(agent, tool, input) }
+  executionFailed(agent: Agent, tool: string, input: unknown, error: unknown) {
+    const grant = this.executions.get(agent.id), operationId = (input as { operationId?: string })?.operationId
+    if (!grant || !operationId || !(error instanceof CanvasError)) return
+    // Codes are host evidence; never copy prompts, raw provider errors or credential values here.
+    const failure = { tool, operationId, code: error.code }
+    if (!grant.failures.some((item) => hash(item) === hash(failure)) && grant.failures.length < 100) grant.failures.push(failure)
+  }
+  executionFailures(agent: Agent) { return structuredClone(this.executions.get(agent.id)?.failures ?? []) }
   session(id: string) {
     const live = this.ctx.agents.get(id as SessionId)
     const preset = live ? this.ctx.agentPresets.composedPreset(live.ctx) : undefined
