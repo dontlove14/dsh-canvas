@@ -13,8 +13,7 @@ import { MessageId } from '@deepseek-ai/dsh-llm'
 import { z } from 'zod'
 import { AgentRoleSchema, CreativeDraftSchema, SpecialistRoleSchema, StepNote, DocumentSchema, GENERATION_HANDOFF_REMINDER, isGenerationHandoff, type CanvasControl } from '../../shared/agent'
 import { type PresentationIntent } from '../../shared/presentation'
-import { CanvasNodeSchema, IdSchema, defaultParams, type Asset } from '../../shared/contracts'
-import { nodeFor } from '../../shared/nodeFactory'
+import { CanvasNodeSchema, IdSchema, type Asset } from '../../shared/contracts'
 import { connectAssetReference } from '../../shared/referenceConnection'
 import { hash } from '../persistence/database'
 import { CanvasError, detectMedia } from '../store'
@@ -25,8 +24,8 @@ import { CanvasSkills } from './skillLoader'
 import { renderSkillContent } from '@deepseek-ai/dsh-skill'
 import { EXECUTION_SCHEMAS, ReferenceExclusionsSchema, executionIntent, type ExecutionCommand } from '../../shared/execution'
 import { installCreativeTools } from './creativeTools'
+import { verifyPropNode } from './props'
 import { installDelegationTools } from './delegation'
-import { installVoiceTools } from './voiceTools'
 import { HANDOFF_BYTES } from './handoffStore'
 import { ChatAudioHandleSchema } from '../../shared/chatAudio'
 import type { AgentMember } from './coordinator'
@@ -38,14 +37,15 @@ import { safeName, documentName, extension } from '../media/files'
 import { choiceFor } from './modelSelection'
 import { ReferenceCatalog } from '../../shared/referenceCatalog'
 import { WorkspaceIdSchema } from '../../shared/contracts'
-import { promptReference, promptReferenceCatalog, referenceDependencyCatalog, referencedNode, validateAgentGeneration } from './references'
+import { promptReference, promptReferenceCatalog, referenceDependencyCatalog, validateAgentGeneration } from './references'
 import { isMultimodalVideo } from '../../shared/modelCatalog'
 import { isTtsParams, validateGraph } from '../../shared/contracts'
 import { videoGenerationParams } from '../../shared/video'
 import { readTaskDiagnosis, taskDiagnosisTurn, isTaskDiagnosisText } from './taskDiagnosis'
 import { eventSeq, latestStageUser } from './stages'
-import { STAGE_TOOLS, type StageItem } from '../../shared/creativeStage'
-import { ImagePurposesSchema, imageRequirements, imageAspectRatio, imageSizes } from '../../shared/imageAssets'
+import { STAGE_TOOLS, StageControlSchema, type StageGoal, type StageItem } from '../../shared/creativeStage'
+import { ImagePurposesSchema, imageRequirements } from '../../shared/imageAssets'
+import { prepareExecutionNode, executionNodeIds } from './executionPreparation'
 
 declare module '@deepseek-ai/dsh-llm' {
   interface MessageSourceMap { 'canvas-agent': { kind: 'canvas-agent' } }
@@ -65,7 +65,19 @@ type BoundExec = ToolRunContext & { readonly agent: Agent }
 
 export function apply(ctx: Context, input: { role?: AgentMember['role'] } = {}) {
   const { role } = Config.parse(input), coordinator = ctx.canvasAgent, service = coordinator.canvas
-  const policy = capabilities(role), skills = new CanvasSkills(ctx, coordinator, role)
+  const policy = capabilities(role)
+  if (policy.disabled) {
+    const unavailable = async () => { throw new CanvasError('音色查找子 Agent 已暂停', 403, 'AGENT_ROLE_DISABLED') }
+    ctx.on('agent/created', ({ agent }) => {
+      const release = agent.ctx.tools.restrict({ allow: [] })
+      ctx.effect(() => release)
+      return undefined
+    })
+    ctx.on('agent/pre-step', unavailable)
+    ctx.on('agent/request', unavailable)
+    return
+  }
+  const skills = new CanvasSkills(ctx, coordinator, role)
   const workspace = new AgentWorkspace(ctx)
   const rootAgent = (exec: BoundExec) => coordinator.rootAgent(exec.agent)
   const admission = (exec: BoundExec) => {
@@ -139,39 +151,30 @@ export function apply(ctx: Context, input: { role?: AgentMember['role'] } = {}) 
         if (role === 'main') {
           await skills.required(exec.agent, exec.signal)
           const required = { creative_handoff_read: 'canvas-saved-artifact-handoff', creative_artifact_read: 'canvas-saved-artifact-handoff',
+            canvas_catalog: 'canvas-production-orchestration', canvas_media_catalog: 'canvas-execution-manifest-planning',
+            canvas_open: 'canvas-production-orchestration', canvas_update: 'canvas-production-orchestration',
             canvas_execute: 'canvas-execution-manifest-planning', canvas_execute_parallel: 'canvas-execution-manifest-planning',
             canvas_specialist: 'canvas-production-orchestration', canvas_review_plan: 'canvas-plan-review-and-handoff',
             canvas_handoff_generation: 'canvas-plan-review-and-handoff', canvas_show_audio: 'canvas-voice-choice-and-audition',
             canvas_task_diagnose: 'canvas-task-failure-diagnosis' }[name as string]
           if (required) await skills.load(exec.agent, required, exec.signal)
-        } else {
+        } else if (name !== 'canvas_inspect') {
           await skills.required(exec.agent, exec.signal)
           if (name === 'creative_artifact_save' && (parsed as { sceneCoverage?: unknown }).sceneCoverage && (role === 'assets' || role === 'review'))
             await skills.load(exec.agent, role === 'assets' ? 'canvas-asset-consistency' : 'canvas-reference-continuity-review', exec.signal)
         }
         // Optional domain fields must be omitted, not returned as undefined to the native JSON contract.
         const value = JSON.parse(JSON.stringify(await run(parsed, exec as BoundExec)))
-        succeeded = true
+        succeeded = value.completed !== false
         if (ticket && !ticket.replay) {
           const args = parsed as any, items: StageItem[] = []
           if (value.file && name !== 'canvas_specialist') items.push({ id: args.operationId ?? ticket.operationId,
             operationId: ticket.operationId, title: args.document?.title ?? args.draft?.title ?? args.title ?? '创作文档',
             version: value.draft?.version ?? 1, file: value.file, nodeIds: [] })
-          if (name.startsWith('canvas_execute')) {
-            const c = coordinator.session(exec.agent.id).canvas
-            if (c) {
-              const commands = args.commands ?? args.tasks.flatMap((t: any) => t.commands)
-              const snapshot = service.store.state(c.canvasId)
-              const nodeIds = [...new Set<string>(commands.map((command: any) => command.input.nodeId ?? command.input.operationId))]
-                .filter((id) => snapshot.graph.nodes.some((node) => node.id === id))
-              if (nodeIds.length) items.push({ id: ticket.operationId, operationId: ticket.operationId,
-                title: args.task?.slice(0, 100) ?? '画布节点', version: snapshot.graphRevision, canvasId: c.canvasId, nodeIds })
-            }
-          }
           coordinator.stages.add(ticket.stageId, items)
         }
         // Bound the entire tool response, including execution fan-out and replayed legacy receipts.
-        if (['canvas_specialist', 'canvas_execute', 'canvas_execute_parallel', 'creative_project', 'canvas_draft'].includes(name) &&
+        if (['canvas_specialist', 'canvas_execute', 'canvas_execute_parallel', 'creative_project', 'canvas_draft', 'canvas_stage'].includes(name) &&
           Buffer.byteLength(JSON.stringify(value)) > HANDOFF_BYTES) {
           const root = rootAgent(exec as BoundExec), project = await projectFor(exec as BoundExec, coordinator.session(root.id).canvas)
           admission(exec as BoundExec)
@@ -189,6 +192,16 @@ export function apply(ctx: Context, input: { role?: AgentMember['role'] } = {}) 
           if (ticket && !ticket.replay) {
             // Even a failed/cancelled final handoff may have saved real partial artifacts.
             try {
+              if (name.startsWith('canvas_execute')) {
+                const c = coordinator.session(exec.agent.id).canvas, args = parsed as any
+                if (c) {
+                  const snapshot = service.store.state(c.canvasId)
+                  const nodeIds = executionNodeIds(coordinator, c.canvasId, args.commands ?? args.tasks.flatMap((t: any) => t.commands))
+                    .filter((id) => snapshot.graph.nodes.some((node) => node.id === id))
+                  if (nodeIds.length) coordinator.stages.add(ticket.stageId, [{ id: ticket.operationId, operationId: ticket.operationId,
+                    title: args.task?.slice(0, 100) ?? '画布节点', version: snapshot.graphRevision, canvasId: c.canvasId, nodeIds }])
+                }
+              }
               if (stageProject && name === 'canvas_specialist') {
                 const run = coordinator.creative.run(stageProject.id, ticket.operationId)
                 coordinator.stages.add(ticket.stageId, (run?.artifactOutputIds ?? []).map((id) => {
@@ -221,9 +234,9 @@ export function apply(ctx: Context, input: { role?: AgentMember['role'] } = {}) 
         throw new CanvasError('同名身份在多个画布出现，请提供目标 referenceId', 403, 'REFERENCE_FORBIDDEN')
     }
   }
-  const write = async (exec: BoundExec, args: { operationId: string; revision?: number; nodeId?: string; target?: string; source?: string; canvasId?: string; referenceId?: string; references?: { source: string; assetId: string }[] }, run: (control: ReturnType<typeof read>) => Promise<unknown>, action?: PresentationIntent['action']) => {
+  const write = async (exec: BoundExec, args: { operationId: string; revision?: number; nodeId?: string; target?: string; source?: string; canvasId?: string; referenceId?: string; references?: { source: string; assetId: string }[] }, run: (control: ReturnType<typeof read>) => Promise<unknown>, action?: PresentationIntent['action'], explicitTool?: string) => {
     const c = read(exec.agent)
-    const executionTool = {
+    const executionTool = explicitTool ?? {
       create: 'canvas_create_node', update: 'canvas_update_node', connect: 'canvas_connect',
       import: 'canvas_import_attachment', generate: 'canvas_generate',
     }[action as 'create' | 'update' | 'connect' | 'import' | 'generate'] ?? ''
@@ -258,6 +271,7 @@ export function apply(ctx: Context, input: { role?: AgentMember['role'] } = {}) 
       const cursor = (phase: 'started' | 'committed' | 'failed', result?: Record<string, unknown>) => {
         if (role !== 'executor' || !action || action === 'open') return
         const state = service.store.state(c.canvasId), nodeId = target ?? result?.nodeId as string | undefined
+        const nodeIds = Array.isArray(result?.nodeIds) ? result.nodeIds as string[] : [nodeId].filter((id): id is string => !!id)
         const node = state.graph.nodes.find((node) => node.id === nodeId)
         const raw = args as unknown as { patch?: { position?: { x: number; y: number }; prompt?: string; title?: string }; position?: { x: number; y: number } }
         const placement = result?.placement as { position?: { x: number; y: number } } | undefined
@@ -269,7 +283,7 @@ export function apply(ctx: Context, input: { role?: AgentMember['role'] } = {}) 
           ...(source ? { from: { x: source.position.x + 320, y: source.position.y + 90 } } :
             raw.patch?.position && node ? { from: { x: node.position.x + 36, y: node.position.y + 28 } } : {}),
           text: action === 'update' && (raw.patch?.prompt !== undefined || raw.patch?.title !== undefined),
-          nodeIds: [nodeId].filter((id): id is string => !!id), graphRevision: state.graphRevision })
+          nodeIds, graphRevision: state.graphRevision })
       }
       if (action !== 'create' && action !== 'import') cursor('started')
       if (action && target && service.store.state(c.canvasId).graph.nodes.some((node) => node.id === target)) {
@@ -282,7 +296,8 @@ export function apply(ctx: Context, input: { role?: AgentMember['role'] } = {}) 
       cursor('committed', result)
       if (action && (role !== 'executor' || coordinator.presentation.followsExecutor(c.canvasId, exec.agent.id))) {
         const intent = await coordinator.presentation.publish(c, args.operationId, action, service.store.state(c.canvasId).graphRevision,
-          [args.nodeId ?? args.target ?? (result.nodeId as string | undefined) ?? (action === 'create' ? args.operationId : '')].filter(Boolean), result.taskId as string | undefined)
+          Array.isArray(result.nodeIds) ? result.nodeIds as string[] :
+            [args.nodeId ?? args.target ?? (result.nodeId as string | undefined) ?? (action === 'create' ? args.operationId : '')].filter(Boolean), result.taskId as string | undefined)
         result.presentationId = intent.id
       }
       coordinator.ledger.remember(key, args, result)
@@ -330,6 +345,7 @@ export function apply(ctx: Context, input: { role?: AgentMember['role'] } = {}) 
   ctx.on('agent/disposed', ({ agent }) => { coordinator.unregister(agent) })
   ctx.on('agent/request', async ({ agent, signal }, next) => {
     const config = await next()
+    if (role !== 'main') coordinator.syncReasoning(agent, config)
     await coordinator.qualified(config.provider, config.model, signal)
     coordinator.setRoute(agent, config)
     if (role === 'main' && !taskDiagnosisTurn(agent) && coordinator.session(agent.id).canvas) read(agent)
@@ -363,7 +379,9 @@ export function apply(ctx: Context, input: { role?: AgentMember['role'] } = {}) 
     text: ({ agent }) => {
       if (!agent || role !== 'main') return ''
       const stage = coordinator.stages.current(agent.id), user = latestStageUser(agent)
+      const progress = coordinator.stages.progress(agent.id)
       return JSON.stringify({ stage: stage ? { id: stage.id, status: stage.status, kind: stage.kind, title: stage.title,
+        plan: stage.plan, remaining: 'remaining' in progress ? progress.remaining : [], boundary: stage.boundary,
         items: stage.items.slice(-12).map(({ id, title, version }) => ({ id, title, version })), total: stage.items.length } : null,
         latestUserMessageId: user?.id, instruction: stage?.status === 'awaiting-user'
           ? '本阶段已结束。只读核对，简短展示实际成果与缺口，然后final结束本轮回复；不要用ask_user_question阻塞等待。下一条用户消息按正常对话处理，无需阶段确认工具或特定措辞。' : undefined })
@@ -392,16 +410,20 @@ export function apply(ctx: Context, input: { role?: AgentMember['role'] } = {}) 
     const userMedia = role === 'main' ? attachmentCatalog(exec.agent) : []
     const userReferences = role === 'main' ? submittedReferences(exec.agent) : []
     const cwd = role === 'main' ? await workspace.root(exec.agent, exec.signal) : undefined
+    const binding = role !== 'main' ? coordinator.bindingSnapshot(exec.agent) : undefined
+    let modelPlanValid = true
+    try { coordinator.generationModels.assertPlan(rootAgent(exec), binding?.planningModels) } catch { modelPlanValid = false }
     const modelContext = { models: coordinator.generationModels.catalog(),
       modelSelections: coordinator.generationModels.selections(rootAgent(exec)),
-      ...(role !== 'main' ? { planningModels: coordinator.binding(exec.agent).planningModels ?? [] } : {}) }
+      ...(binding ? { planningModels: binding.planningModels ?? [], modelPlanValid,
+        ...(modelPlanValid ? {} : { hint: '模型确认或能力已变化，请交主 Agent 复核；读取不会更新本批授权。' }) } : {}) }
     if (!coordinator.session(root).canvas) return { catalog: await service.store.catalog(), ...modelContext, userMedia, userReferences, ...(cwd ? { workspace: cwd } : {}) }
     const c = read(exec.agent), state = await service.store.snapshot(c.canvasId)
     const raw = service.store.state(c.canvasId)
     if (raw.graphRevision !== state.graphRevision) throw new CanvasError('读取期间画布已变化，请重新读取', 409, 'GRAPH_CONFLICT')
     const references = promptReferenceCatalog(raw), dependencies = referenceDependencyCatalog(raw)
     if (role !== 'main' && role !== 'executor') {
-      const binding = coordinator.binding(exec.agent)
+      const binding = coordinator.bindingSnapshot(exec.agent)
       if (args.nodeIds?.some((id) => !binding.nodeIds.includes(id)) || args.assetIds?.some((id) => !binding.assetIds.includes(id)))
         throw new CanvasError('读取目标不在专业任务范围', 403, 'CREATIVE_SCOPE')
       const nodeIds = args.nodeIds ?? binding.nodeIds, assetIds = args.assetIds ?? binding.assetIds
@@ -493,9 +515,32 @@ export function apply(ctx: Context, input: { role?: AgentMember['role'] } = {}) 
   })
   const creativeTools = { ctx, coordinator, workspace, role, tool, admission, projectFor, document }
   installCreativeTools(creativeTools)
-  installVoiceTools(creativeTools)
   if (role === 'main') installDelegationTools(creativeTools)
   if (role === 'main') {
+    tool('canvas_stage', '主级阶段目标管理。start声明用户目标和整阶段必交清单；record用本阶段真实成果ID更新进度；inspect只读；finish仅在齐全时completed，真正缺用户输入/受阻/暂停分别needs-user/blocked/paused。分批保存、专业返回、换角色和建部分节点不结束阶段。无画布写入或生成授权。', StageControlSchema, async (args, exec) => {
+      if (args.action === 'inspect') return coordinator.stages.progress(exec.agent.id)
+      admission(exec)
+      if (args.action === 'start') {
+        const { action: _action, ...plan } = args
+        return coordinator.stages.startGoal(exec.agent.id, plan as StageGoal,
+          [latestStageUser(exec.agent)?.id].flatMap((id) => id ? [String(id)] : []))
+      }
+      if (args.bindings) await coordinator.stages.record(exec.agent.id, args.stageId!, args.bindings)
+      if (args.action === 'record') return coordinator.stages.progress(exec.agent.id)
+      // Stored IDs prove provenance; verify the original files and current nodes before declaring completion.
+      if (args.outcome === 'completed') {
+        for (const item of coordinator.stages.evidence(exec.agent.id, args.stageId!)) {
+          if (item.file) await workspace.verify(exec.agent, item.file, exec.signal)
+          if (item.nodeIds.length) {
+            const c = read(exec.agent)
+            if (item.canvasId !== c.canvasId || item.nodeIds.some((id) => !service.store.state(c.canvasId).graph.nodes.some((n) => n.id === id)))
+              throw new CanvasError('阶段节点已变化或不在当前画布', 409, 'CREATIVE_STAGE_EVIDENCE')
+          }
+        }
+      }
+      admission(exec)
+      return coordinator.stages.close(exec.agent.id, args.stageId!, args.outcome!, args.reason!, eventSeq(exec.agent))
+    })
     tool('creative_stage_reply', '旧阶段确认工具的兼容入口，已无需调用。不校验同意措辞、不改变阶段或成果认可；下一条用户消息由宿主正常接续。', z.object({
       stageId: z.string().uuid(), userMessageId: z.string().min(1).max(200), action: z.enum(['continue', 'revise', 'stop']),
       artifactIds: z.array(z.string()).max(100).default([]),
@@ -636,7 +681,7 @@ export function apply(ctx: Context, input: { role?: AgentMember['role'] } = {}) 
         understood: false, hint: '仅文件元数据；文件超过读取限制或不是受支持的文本/图片，不声称已理解其内容。',
       }) }
     })
-    tool('canvas_review_plan', '保存待检查的方案原文并展示成果卡片，立即返回待用户检查状态；随后必须结束本轮回复，新用户回复后才继续或修改。', z.object({
+    tool('canvas_review_plan', '保存完整待审方案并展示原文件。已声明阶段时作为真实阶段成果，齐全后用canvas_stage finish交审；未声明阶段的独立方案直接交用户检查。中间稿用canvas_document保存，不逐份停顿。', z.object({
       ...StepNote,
       plan: z.string().trim().min(1).max(32000),
       title: z.string().trim().min(1).max(160).default('创作方案'),
@@ -649,22 +694,92 @@ export function apply(ctx: Context, input: { role?: AgentMember['role'] } = {}) 
       coordinator.member(exec.agent)
       if (control) coordinator.assert(exec.agent, control)
       else if (coordinator.session(exec.agent.id).canvas) throw new CanvasError('审阅期间画布状态已变化，请核对方案', 409, 'AGENT_REVIEW_STALE')
-      return { approved: false, status: 'awaiting-user', question, file }
+      return { approved: false, status: coordinator.stages.current(exec.agent.id)?.plan ? 'working' : 'awaiting-user', question, file }
     })
-    tool('canvas_open', '打开已有项目或创建一个新项目，并获得画布控制权；用户的新消息会自动恢复其当前画布，旧的被取消操作不自动重放。', z.object({
-      canvasId: z.string().optional(), name: z.string().min(1).max(160).optional(), operationId: IdSchema, ...StepNote,
+    tool('canvas_media_catalog', '按源画布真实ID分页只读可引入的图片、视频、音频，包括节点当前素材及实际任务历史输出。仅返回选取所需元数据与sha256，不读取提示词、凭据或存储路径；无需打开源画布。主级选定对象和用途后交executor的canvas_import_media。', z.object({
+      canvasId: WorkspaceIdSchema, query: z.string().trim().max(160).optional(), kind: z.enum(['image', 'video', 'audio']).optional(),
+      start: z.number().int().nonnegative().default(0), limit: z.number().int().min(1).max(50).default(50), ...StepNote,
+    }).strict(), async ({ canvasId, query, kind, start, limit }, exec) => {
+      admission(exec)
+      const items = (await service.mediaImports.browse(canvasId)).items.filter((item) =>
+        (!kind || item.asset.kind === kind) && (!query || `${item.nodeTitle} ${item.asset.filename}`.toLocaleLowerCase().includes(query.toLocaleLowerCase())))
+      admission(exec)
+      return { canvasId, items: items.slice(start, start + limit).map((item) => ({
+        canvasId, nodeId: item.nodeId, nodeTitle: item.nodeTitle, assetId: item.asset.id, sha256: item.sha256,
+        kind: item.asset.kind, filename: item.asset.filename, mime: item.asset.mime, bytes: item.asset.bytes,
+        width: item.asset.width, height: item.asset.height, duration: item.asset.duration,
+      })), total: items.length, next: start + limit < items.length ? start + limit : null }
+    })
+    tool('canvas_catalog', '分页只读当前用户的画布/文件夹目录，返回真实ID、名称、归档和目录revision。先查找已有项目再按ID打开；不读取其他画布正文、素材或凭据。', z.object({
+      query: z.string().trim().max(160).optional(), start: z.number().int().nonnegative().default(0),
+      limit: z.number().int().min(1).max(50).default(50), ...StepNote,
+    }).strict(), async ({ query, start, limit }, exec) => {
+      exec.signal.throwIfAborted(); coordinator.member(exec.agent)
+      const catalog = await service.store.catalog()
+      exec.signal.throwIfAborted(); coordinator.member(exec.agent)
+      const entries = [
+        ...catalog.folders.map(({ id, name, revision }) => ({ kind: 'folder' as const, id, name, revision })),
+        ...catalog.canvases.map(({ id, name, revision, folderId, moving }) => ({ kind: 'canvas' as const, id, name, revision, folderId,
+          folderName: catalog.folders.find((folder) => folder.id === folderId)?.name ?? '未归档', moving: !!moving })),
+      ].filter((entry) => !query || entry.name.toLocaleLowerCase().includes(query.toLocaleLowerCase()))
+      return { entries: entries.slice(start, start + limit), total: entries.length, next: start + limit < entries.length ? start + limit : null,
+        currentCanvasId: coordinator.session(exec.agent.id).canvas?.canvasId ?? null }
+    })
+    tool('canvas_update', '修改已打开受控画布的名称或移动到真实目录（folderId=null为未归档）。使用目录revision与原operationId；只能rename/move，不删除画布或修改节点。', z.object({
+      operationId: IdSchema, canvasId: WorkspaceIdSchema, revision: z.number().int().nonnegative(),
+      action: z.enum(['rename', 'move']), name: z.string().trim().min(1).max(160).optional(), folderId: WorkspaceIdSchema.nullable().optional(), ...StepNote,
+    }).strict().refine((args) => args.action === 'rename' ? !!args.name && args.folderId === undefined : args.name === undefined && args.folderId !== undefined,
+      'rename只提供name，move只提供folderId'), async (args, exec) => {
+      admission(exec)
+      const control = coordinator.attached(exec.agent)
+      if (args.canvasId !== control.canvasId) throw new CanvasError('请先按真实ID打开需要修改的画布', 403, 'AGENT_CANVAS_SCOPE')
+      const guard = () => { exec.signal.throwIfAborted(); coordinator.assert(exec.agent, control) }
+      return coordinator.serial(async () => {
+        guard()
+        const result = await service.store.catalogCommand({ requestId: args.operationId, operation: `canvas-${args.action}`, id: args.canvasId,
+          revision: args.revision, ...(args.action === 'rename' ? { name: args.name } : { folderId: args.folderId }) }, guard)
+        guard()
+        const row = (await service.store.catalog()).canvases.find((canvas) => canvas.id === result.id)
+        return { ...result, canvas: row && { id: row.id, name: row.name, revision: row.revision, folderId: row.folderId }, graphChanged: false }
+      })
+    })
+    tool('canvas_open', '按真实canvasId打开/切换已有项目，或用name新建并获得控制权。先canvas_catalog查重；同会话自动释放旧画布并撤旧子级写授权，其他会话的受控画布仍拒绝。control.mode=agent表示已接管；presentation.deferred仅是界面延迟，不能因此重建或索要手动切换。', z.object({
+      canvasId: WorkspaceIdSchema.optional(), name: z.string().trim().min(1).max(160).optional(), operationId: IdSchema, ...StepNote,
     }).strict().refine((a) => !!a.canvasId !== !!a.name, '提供 canvasId 或 name 之一'), async (args, exec) => {
-      if (coordinator.session(exec.agent.id).canvas?.mode === 'manual') throw new CanvasError('请让用户重新委托画布', 409, 'AGENT_CONTROL_REVOKED')
       admission(exec)
-      const created = args.canvasId ? undefined : await coordinator.serial(() => createAgentCanvas(service.store, coordinator.ledger, args.operationId, args.name!, () => admission(exec)))
-      const id = args.canvasId ?? created!.id
-      admission(exec)
-      const control = await coordinator.delegate(id, exec.agent.id)
+      const { result, control } = await coordinator.openCanvas<{ id: string; folderName?: string; folderCreated?: boolean }>(exec.agent, exec.signal, (guard) => args.canvasId
+        ? Promise.resolve({ id: args.canvasId })
+        : createAgentCanvas(service.store, coordinator.ledger, args.operationId, args.name!, guard))
+      const id = result.id
+      exec.signal.throwIfAborted(); coordinator.assert(exec.agent, control)
       const intent = await coordinator.presentation.publish(control, `open:${args.operationId}`, 'open', service.store.state(id).graphRevision, [])
-      return { control, ...(created ?? {}), presentation: await coordinator.presentation.wait(intent, exec.signal) }
+      const presentation = await coordinator.presentation.wait(intent, exec.signal)
+      coordinator.assert(exec.agent, control)
+      return { control, ...result, opened: true, presentation,
+        ...(presentation.status === 'deferred' ? { hint: '画布已成功接管，只有界面显示延迟；可继续读取和准备，不重复新建项目。' } : {}) }
     })
   }
   if (role === 'executor') {
+    tool('canvas_import_media', '按本批精确items{canvasId,assetId,sha256}、position和purpose引入其他画布素材，复用原复制与审核继承。只写当前受控目标，不自由查源或改清单；完成返回目标nodeIds/assetIds，后续引用必须使用这些新ID。不创建生成任务。', EXECUTION_SCHEMAS.canvas_import_media, (args, exec) => write(exec, args, async (c) => {
+      const requestId = uuid({ namespace: 'canvas-agent-media-import', canvas: c.canvasId, id: args.operationId })
+      const input = { requestId, items: args.items, position: args.position }
+      // Durable copy receipts survive a lost Agent reply. Never create a second copy for a saved import.
+      const saved = await service.store.db.get('SELECT result_json FROM catalog_mutations WHERE owner_id=? AND request_id=?', [service.store.owner, requestId])
+      const completed = saved && JSON.parse(saved.result_json).completed === true
+      const revision = service.store.state(c.canvasId).graphRevision
+      const guard = () => {
+        exec.signal.throwIfAborted(); coordinator.assert(exec.agent, c)
+        coordinator.assertExecution(exec.agent, 'canvas_import_media', args)
+        if (!completed) {
+          coordinator.executionRevision(exec.agent, 'canvas_import_media', args)
+          if (service.store.state(c.canvasId).graphRevision !== revision)
+            throw new CanvasError('素材复制期间目标画布已变化，请核对原批次回执', 409, 'GRAPH_CONFLICT')
+        }
+      }
+      guard()
+      const result = await service.mediaImports.copy(c.canvasId, input, { signal: exec.signal, guard })
+      return { ...result, purpose: args.purpose, referenceReady: true }
+    }, 'import', 'canvas_import_media'))
     tool('canvas_import_attachment', '将主 Agent 清单中的用户原始媒体导入画布，成功后才能引用真实 assetId。', EXECUTION_SCHEMAS.canvas_import_attachment, (args, exec) => write(exec, args, async (c) => {
       const requestId = uuid({ namespace: 'canvas-user-attachment', canvas: c.canvasId, id: args.operationId })
       const guard = () => { exec.signal.throwIfAborted(); coordinator.assert(exec.agent, c) }
@@ -720,16 +835,10 @@ export function apply(ctx: Context, input: { role?: AgentMember['role'] } = {}) 
       const state = service.store.state(c.canvasId)
       if (!args.position && state.graph.nodes.length) placement = await coordinator.presentation.position(c, state.graph, args.kind,
         args.placement ?? { group: args.kind === 'video-generation' ? 'shots' : args.kind === 'tts-generation' ? 'audio' : 'assets' }, exec.signal, false)
-      if (args.kind === 'tts-generation' && args.modelId) throw new CanvasError('FishTTS 节点不使用图片或视频模型')
-      const model = args.modelId ? coordinator.generationModels.require(rootAgent(exec), args.kind === 'video-generation' ? 'video' : 'image', args.modelId) : undefined
-      const input = coordinator.videoSound.node(rootAgent(exec), c,
-        { ...nodeFor(state.graph, args.kind, placement.position, model), id: args.operationId, title: args.title, prompt: args.prompt, ...(args.params !== undefined ? { params: args.params } : {}) }, model, true)
-      const ratio = args.imagePurpose && imageAspectRatio(args.imagePurpose)
-      if (args.params === undefined && ratio && model && input.params && !isTtsParams(input.params))
-        input.params = { ...input.params, size: imageSizes(model, ratio)[0] ?? input.params.size }
-      coordinator.generationModels.imageNode(rootAgent(exec), c.canvasId, input, model, args.imagePurpose)
-      const { node, edges, references, referenceCoverage } = referencedNode(state, input, args.references, service.store.listModels(), (index) => uuid({ operationId: args.operationId, reference: index }), true, args.referenceExclusions)
-      coordinator.generationModels.imageNode(rootAgent(exec), c.canvasId, node, model, args.imagePurpose, references)
+      const { node, model, edges, references, referenceCoverage } = prepareExecutionNode(coordinator, rootAgent(exec), c, state,
+        { tool: 'canvas_create_node', input: args }, (index) => uuid({ operationId: args.operationId, reference: index }), placement.position)
+      await verifyPropNode(coordinator, workspace, rootAgent(exec), coordinator.binding(exec.agent).projectId,
+        c.canvasId, node, args.imagePurpose, args.propRef, coordinator.binding(exec.agent).artifactIds, exec.signal)
       const scene = await coordinator.scenes.prepare(rootAgent(exec), coordinator.binding(exec.agent).projectId, c.canvasId, node, references,
         args.sceneRef, args.imagePurpose, workspace, exec.signal, coordinator.binding(exec.agent).artifactIds)
       coordinator.generationModels.imageNode(rootAgent(exec), c.canvasId, node, model, scene?.purpose ?? args.imagePurpose, references)
@@ -753,7 +862,9 @@ export function apply(ctx: Context, input: { role?: AgentMember['role'] } = {}) 
       if (replay) return { nodeId: args.nodeId, revision: replay.committed_revision }
       const state = service.store.state(c.canvasId), current = state.graph.nodes.find((n) => n.id === args.nodeId)
       if (!current) throw new CanvasError('节点不存在')
-      let node = CanvasNodeSchema.parse({ ...current, ...args.patch })
+      const edit = prepareExecutionNode(coordinator, rootAgent(exec), c, state, { tool: 'canvas_update_node', input: args },
+        (index) => uuid({ operationId: args.operationId, reference: index }))
+      const node = edit.node
       const checkModel = () => {
         if (args.patch.modelId) {
           if (!['image-generation', 'video-generation'].includes(node.kind)) throw new CanvasError('只能为图片或视频生成节点选择模型')
@@ -761,29 +872,24 @@ export function apply(ctx: Context, input: { role?: AgentMember['role'] } = {}) 
         }
       }
       checkModel()
-      if (args.patch.modelId && args.patch.params === undefined && (node.modelId !== current.modelId || !node.params))
-        node.params = defaultParams(coordinator.generationModels.require(rootAgent(exec), node.kind === 'video-generation' ? 'video' : 'image', node.modelId))
       const soundModel = service.store.listModels().find((model) => model.id === node.modelId)
       const checkImage = (references?: readonly { kind: string }[]) => {
         if (args.patch.prompt !== undefined || args.patch.params !== undefined || args.patch.modelId !== undefined || args.imagePurpose !== undefined)
           coordinator.generationModels.imageNode(rootAgent(exec), c.canvasId, node, soundModel, args.imagePurpose, references)
       }
       checkImage()
-      if (args.patch.params !== undefined || args.patch.modelId !== undefined)
-        node = coordinator.videoSound.node(rootAgent(exec), c, node, soundModel, true)
-      const edit = referencedNode(state, node, args.references, service.store.listModels(), (index) => uuid({ operationId: args.operationId, reference: index }),
-        args.patch.prompt !== undefined || args.patch.params !== undefined || args.patch.modelId !== undefined || args.references !== undefined || args.referenceExclusions !== undefined,
-        args.referenceExclusions)
-      node = edit.node
       checkImage(edit.references)
       const creativeEdit = args.patch.prompt !== undefined || args.patch.params !== undefined || args.patch.modelId !== undefined ||
-        args.references !== undefined || args.sceneRef !== undefined || args.imagePurpose !== undefined || args.referenceExclusions !== undefined
+        args.references !== undefined || args.sceneRef !== undefined || args.propRef !== undefined || args.imagePurpose !== undefined || args.referenceExclusions !== undefined
+      if (creativeEdit) await verifyPropNode(coordinator, workspace, rootAgent(exec), coordinator.binding(exec.agent).projectId,
+        c.canvasId, node, args.imagePurpose, args.propRef, coordinator.binding(exec.agent).artifactIds, exec.signal)
       const scene = creativeEdit ? await coordinator.scenes.prepare(rootAgent(exec), coordinator.binding(exec.agent).projectId, c.canvasId, node, edit.references,
         args.sceneRef, args.imagePurpose, workspace, exec.signal, coordinator.binding(exec.agent).artifactIds) : undefined
       if (scene) coordinator.generationModels.imageNode(rootAgent(exec), c.canvasId, node, soundModel, scene.purpose, edit.references)
       await scene?.saveIntent()
       await service.mutateGraph(c.canvasId, { mutationId: args.operationId, baseRevision: args.revision, nodes: [{ value: node, hash: hash(node) }], edges: edit.edges.map((value) => ({ value, hash: hash(value) })), deleteNodes: [], deleteEdges: [] }, () => {
         exec.signal.throwIfAborted(); coordinator.assert(exec.agent, c); coordinator.executionRevision(exec.agent, 'canvas_update_node', args); checkModel()
+        if (edit.creative && edit.model) coordinator.generationModels.require(rootAgent(exec), edit.model.kind as 'image' | 'video', edit.model.id)
         if (args.patch.params !== undefined || args.patch.modelId !== undefined) coordinator.videoSound.node(rootAgent(exec), c, node, soundModel, true)
         checkImage(edit.references)
         scene?.guard()
@@ -831,6 +937,7 @@ export function apply(ctx: Context, input: { role?: AgentMember['role'] } = {}) 
           return { replay: receipt.value }
         }
         coordinator.assert(exec.agent, c)
+        coordinator.stages.assertHandoff(exec.agent.id, args.nodeIds)
         const state = service.store.state(c.canvasId)
         if (state.graphRevision !== args.revision) throw new CanvasError('画布已变化，请重新核对参数', 409, 'GRAPH_CONFLICT')
         if (new Set(args.nodeIds).size !== args.nodeIds.length) throw new CanvasError('交接节点不得重复')
@@ -878,10 +985,12 @@ export function apply(ctx: Context, input: { role?: AgentMember['role'] } = {}) 
           scene?.guard()
         }
         const reminder = `请检查${prepared.nodes!.map((node) => `「${node.title}」`).join('、')}。${GENERATION_HANDOFF_REMINDER}`
+        coordinator.stages.assertHandoff(exec.agent.id, args.nodeIds)
         const control = coordinator.handoffGeneration(exec.agent, c, reminder, state.graph)
         const result = { handedOff: true, submitted: false, nodes: prepared.nodes, revision: args.revision, reminder, control, presentation }
         coordinator.ledger.remember(key, args, result)
         await coordinator.ledger.persist()
+        await coordinator.stages.handoff(exec.agent.id, args.nodeIds, eventSeq(exec.agent))
         return result
       })
     })

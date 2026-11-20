@@ -42,6 +42,14 @@
             name: dsh-canvas/agent-preset
             config:
               role: story
+          - id: compaction
+            name: cordis:group
+            group: true
+            isolate:
+              compaction: true
+            config:
+              - id: compaction-basic
+                name: '@deepseek-ai/dsh-compaction-basic'
     - id: preset-canvas-assets
       name: '@deepseek-ai/dsh-agent-preset'
       config:
@@ -53,6 +61,14 @@
             name: dsh-canvas/agent-preset
             config:
               role: assets
+          - id: compaction
+            name: cordis:group
+            group: true
+            isolate:
+              compaction: true
+            config:
+              - id: compaction-basic
+                name: '@deepseek-ai/dsh-compaction-basic'
     - id: preset-canvas-shots
       name: '@deepseek-ai/dsh-agent-preset'
       config:
@@ -64,6 +80,14 @@
             name: dsh-canvas/agent-preset
             config:
               role: shots
+          - id: compaction
+            name: cordis:group
+            group: true
+            isolate:
+              compaction: true
+            config:
+              - id: compaction-basic
+                name: '@deepseek-ai/dsh-compaction-basic'
     - id: preset-canvas-audio
       name: '@deepseek-ai/dsh-agent-preset'
       config:
@@ -75,6 +99,14 @@
             name: dsh-canvas/agent-preset
             config:
               role: audio
+          - id: compaction
+            name: cordis:group
+            group: true
+            isolate:
+              compaction: true
+            config:
+              - id: compaction-basic
+                name: '@deepseek-ai/dsh-compaction-basic'
     - id: preset-canvas-review
       name: '@deepseek-ai/dsh-agent-preset'
       config:
@@ -86,6 +118,14 @@
             name: dsh-canvas/agent-preset
             config:
               role: review
+          - id: compaction
+            name: cordis:group
+            group: true
+            isolate:
+              compaction: true
+            config:
+              - id: compaction-basic
+                name: '@deepseek-ai/dsh-compaction-basic'
     - id: preset-canvas-executor
       name: '@deepseek-ai/dsh-agent-preset'
       config:
@@ -97,14 +137,30 @@
             name: dsh-canvas/agent-preset
             config:
               role: executor
+          - id: compaction
+            name: cordis:group
+            group: true
+            isolate:
+              compaction: true
+            config:
+              - id: compaction-basic
+                name: '@deepseek-ai/dsh-compaction-basic'
     - id: preset-canvas-voice
       name: '@deepseek-ai/dsh-agent-preset'
       config:
         id: canvas-voice
-        name: 音色查找（主 Agent 调用）
+        name: 音色查找（已暂停）
         order: 207
         plugins:
           - id: canvas-voice
             name: dsh-canvas/agent-preset
             config:
               role: voice
+          - id: compaction
+            name: cordis:group
+            group: true
+            isolate:
+              compaction: true
+            config:
+              - id: compaction-basic
+                name: '@deepseek-ai/dsh-compaction-basic'

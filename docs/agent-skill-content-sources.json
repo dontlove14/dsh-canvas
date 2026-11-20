@@ -1,5 +1,13 @@
 {
   "schemaVersion": 1,
+  "fishTtsAudioOnlyUpdate": {
+    "version": "0.2.171",
+    "date": "2026-11-19",
+    "evidence": "User confirmed ModelLink no longer supports reference_id and requested audio-reference-only nodes, then requested voice child suspension",
+    "voiceRole": "paused; historical role, preset and packaged method files retained; no new tool, skill or request admission",
+    "methodChanges": "main orchestration/voice choice/execution, audio sound/tts, review sound and dormant voice methods",
+    "authority": "Main coordinates user audio and exact TTS authorization; audio prepares specs; executor remains exact; no downloads, transcription or automatic retry"
+  },
   "reviewedAt": "2026-11-13",
   "integration": "Reviewed method ideas rewritten for existing canvas roles; no external tools or runtime downloads",
   "updatedRoles": ["shots", "story", "audio", "review", "assets", "main", "voice", "executor"],

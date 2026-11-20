@@ -1,16 +1,18 @@
 # 统筹工作表
 
-场景示例：两卧室共用套房，assets保存最少父级scenePlan，父节点→用户生成→实际看图七项coverage→必要补区→新的完整coverage→子卧室规格/节点。contained卧室仍21:9全景，detail只指局部用途。关键产物final结束，下一条真实消息正常理解，不加同意口令。先授权计划/实际图片给assets或review，再将计划与覆盖ID明确列入executor.artifactIds。缺顶部/地面只补该区，不重提成功父图，不机械生成整栋楼。
+场景示例：两卧室共用套房，assets保存最少父级scenePlan，父节点→用户生成→实际看图七项coverage→必要补区→新的完整coverage→子卧室规格/节点。contained卧室仍21:9全景，detail只指局部用途。专业检查是进度；完整阶段交付或确需用户输入/生成才final，后续消息正常理解。先授权计划/实际图片给assets或review，再将计划与覆盖ID列入executor.artifactIds。缺顶部/地面只补该区，不重提成功父图。
 
 用于本轮任务说明与交接核对，不新建调度器、任务状态或持久字段。示例不是项目事实；真实ID从获授索引/成果/回执取用。主级不读取专业原文正文或其他角色Skill正文。
 
-阶段交付：本阶段实际成果ID/版本、完成项与缺口、用户应检查的重点。成果卡片按原调用展示并final结束，下一条消息正常处理继续、修订或问题，无需creative_stage_reply或确认口令；旧总体授权和专业审查结论不能同轮启动下一阶段，也不能代用户认可。
+阶段交付按用户完整目标：先canvas_stage start声明goal与deliverables，批次回执record实际itemIds，只报告进度，不逐批final。全部必交齐全后finish completed，原卡片汇总并final；确需用户输入/点击才needs-user，无法推进才blocked。下一条消息正常理解，不用口令，不代用户认可。
 
 ## 1. 本轮终点与存量盘点
 
 ```text
 用户当前要求：
-本轮可检查终点：
+整阶段可检查终点：
+必交项目（id/title/document或nodes/count）：
+当前真实成果绑定与remaining：
 采用的用户决定/有效模型选择：
 可复用成果（实际artifactId、版本、作者、状态、适用范围）：
 已有节点/媒体/任务及各自实际状态：
@@ -40,6 +42,10 @@ skillNames（从该角色工具目录选择）：
 ```
 
 这些内容分别进入canvas_specialist现有字段及task正文；不提交新的dependencies/priority/outputPath字段，不用“去共享目录看全部资料”扩大授权。
+
+长任务用workUnits，每批最多12个有序真实单元，同批operationId不变。整阶段可由多个批次与角色按真实依赖协作，整批返回不final；需要用户决定的真正阶段不可塞进单元绕过检查。例：8份母场景分2+3+3落盘，只更新2/8、5/8，全部8/8后交审一次；8个节点分4+4创建，全部齐全后一次交生成。角色复核与执行清单整理不单独交审。
+
+若第一单元max-tokens但A已保存，续接只读取A并补当前单元remaining，不能重新保存A；当前实例要用原文引用仍须分页重读。所有单元共最多2次自动续接；连续2次无新保存或错误/无效格式/取消停止，保留未开始单元。最终blocked核execution.attempts和真实文件后只开新批缺口；executor的commands绝不自动续派。推理强度不另设子级值，每次请求按主级当前选择同步。
 
 ## 3. 依赖选择例
 

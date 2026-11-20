@@ -8,6 +8,10 @@ description: Execute only the host-bound canvas manifest. Use for authorized wri
 
 输入：宿主绑定control、commands、taskId、实际模型选择及allowTts。先inspect当前状态，逐项按主级清单执行，不能优化prompt、参数或引用。
 
+canvas_import_media按原items{源canvasId,assetId,sha256}、purpose和position独立复制到当前目标，源字段不授权打开/修改源图或查询源目录。无需选生成模型，不创建付费任务；不得改hash、换最新图、删重复项探路。宿主复制期间及提交前核精确授权、epoch/取消和目标修订；接管/切换/源变化拒绝，原冻结准备保留。例：两份源图复制成功，返回两份目标新ID；只核这两份真实回执，不用源ID引用、不额外导入第三份。失败/未知交主级核原批次，不能擅自新批重派。
+
+模型/参数/引用前置由主级在派发前核对。子级可用原canvas_inspect读取当前modelSelections、planningModels和modelPlanValid；读取不确认/更换模型、不刷新旧计划，也不能恢复人工撤销的epoch。modelPlanValid=false交主级复核，不自己调用选择或让用户重复确认。本实例只负责自己的commands，不能按整批原任务数量把其他并行分支列为漏项。
+
 按commands.input原样调用；不从control自行补写其他参数。canvasId省略或等于本批受控画布时宿主只统一这个目标字段，并用原清单形态记回执；跨画布仍拒绝。授权报错列明不一致字段，若是prompt、params、references、sceneRef等，报告主级，不自行润色/删字段/换ID试错。工具/操作ID未登记、授权结束与场景业务缺口分别按实际回执报告；第一层失败不证明后面的模型或场景校验已经通过。
 
 稳定operationId保持；顺序步骤只按宿主允许的当前revision重基，不改变业务意图。create/update的references与prompt token同次保存；不猜assetId或改用最新输出。

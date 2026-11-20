@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { Readable } from 'node:stream'
 import { createServer } from 'node:http'
 import sharp from 'sharp'
 import { getGlobalDispatcher } from 'undici'
@@ -37,7 +38,15 @@ function imageResponse(snapshot: TaskSnapshot, bytes: Buffer) {
 }
 function ttsInput(): TtsTaskSnapshot {
   return { model: { id: randomUUID(), kind: 'audio', name: 'FishTTS', model_id: 's1', protocol: 'fish-tts', api_base: FISH_TTS_ENDPOINT },
-    prompt: '你好', params: { ...defaultTtsParams(), reference_id: 'fixture-voice' }, referenceIds: [] }
+    prompt: '你好', params: { ...defaultTtsParams(), reference_text: '参考原文' }, referenceIds: [randomUUID()] }
+}
+function audioBytes() {
+  const bytes = Buffer.alloc(48)
+  bytes.write('RIFF'); bytes.writeUInt32LE(40, 4); bytes.write('WAVEfmt ', 8)
+  bytes.writeUInt32LE(16, 16); bytes.writeUInt16LE(1, 20); bytes.writeUInt16LE(1, 22); bytes.writeUInt32LE(8000, 24)
+  bytes.writeUInt32LE(16000, 28); bytes.writeUInt16LE(2, 32); bytes.writeUInt16LE(16, 34)
+  bytes.write('data', 36); bytes.writeUInt32LE(4, 40)
+  return bytes
 }
 function pendingFetch() {
   return vi.fn((_url: string, init: RequestInit) => new Promise<Response>((_resolve, reject) => {
@@ -116,7 +125,7 @@ describe('image request deadlines', () => {
   it('keeps FishTTS on the generic timeout', async () => {
     const fetch = vi.fn(async () => Response.json({ message: 'fixture refusal' }, { status: 422 })); vi.stubGlobal('fetch', fetch)
     const timeout = vi.spyOn(AbortSignal, 'timeout')
-    await expect(provider(Buffer.alloc(0)).submit(ttsInput(), 'fixture')).rejects.toThrow('fixture refusal')
+    await expect(provider(audioBytes()).submit(ttsInput(), 'fixture')).rejects.toThrow('fixture refusal')
     expect(timeout.mock.calls.map(([ms]) => ms)).toEqual([120000])
     expect(fetch.mock.calls[0][1]).not.toHaveProperty('dispatcher')
   })
@@ -175,9 +184,18 @@ describe('image runtime lease and timeout recovery', () => {
       title: '等待测试', position: { x: 0, y: 0 }, prompt: '树', modelId: config.kind === 'image' ? models[0].id : null,
       params: config.kind === 'image' ? defaultParams(models[0]) : ttsInput().params, assetId: null, selectedResultId: null }
     await instance.saveGraph('w', { ...emptyGraph(), nodes: [node] }, 0)
+    if (config.kind === 'audio') {
+      const source = { ...node, id: randomUUID(), kind: 'audio-asset' as const, params: null }
+      await instance.store.update('w', (state) => { state.graph.nodes.push(source) })
+      const asset = await instance.store.saveMedia(Readable.from([audioBytes()]), { id: randomUUID(), kind: 'audio', filename: '参考.wav', createdAt: 1, nodeId: source.id, taskId: null }, 1000, 'audio')
+      await instance.store.update('w', (state) => {
+        state.assets.push(asset); state.graph.nodes.find((n) => n.id === source.id)!.assetId = asset.id
+        state.graph.edges.push({ id: randomUUID(), source: source.id, target: node.id, assetId: asset.id })
+      })
+    }
     const deadline = new AbortController(); vi.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal)
     const fetch = pendingFetch(); vi.stubGlobal('fetch', fetch)
-    const startedAt = Date.now(), accepted = await instance.generate('w', node.id, 1, randomUUID(), false, config.kind === 'audio')
+    const startedAt = Date.now(), accepted = await instance.generate('w', node.id, instance.store.state('w').graphRevision, randomUUID(), false, config.kind === 'audio')
     await eventually(() => fetch.mock.calls.length === 1)
     const detail = await instance.store.db.get('SELECT lease_owner,lease_until FROM task_details WHERE task_id=?', [accepted.id])
     expect(detail!.lease_owner).toBe(instance.store.db.token)

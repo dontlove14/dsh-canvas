@@ -6,6 +6,8 @@
 记录日期：2026-11-05
 实施版本：0.2.122；补充[ADR-0086](0086-creative-projects-and-scoped-canvas-executor.md)与[ADR-0090](0090-model-aware-video-consistency-references.md)，替代[ADR-0030](0030-fish-tts-nodes-and-streamed-audio.md)中TTS不接受输入连线的限制。
 
+2026-11-19：音色ID查找/试听及ID互斥分支由[ADR-0126](0126-fishtts-audio-reference-only.md)替代，ModelLink仅参考音频生成，voice暂时禁用。本记录保留历史依据，单音频原文/新文本、精确生成授权、原任务播放器和历史身份边界仍适用。
+
 ## 背景与驱动因素
 
 Model Link 没有音色目录接口。普通用户需要专业子智能体查找官网音色，再自主选择与试听，主智能体继续只协调。用户明确要求不依赖官网示例音频，试听用候选ID实际合成短句并在聊天播放。2026-11-05重新核对[Model Link TTS文档](https://apidoc.modellink.online/388232172e0)：references覆盖reference_id，须MessagePack序列化，每项含二进制audio与参考音频原文text。文档没有数量上限，用户指定本插件按一份处理。

@@ -70,7 +70,8 @@ export class CreativeProjects {
     const runs = this.state.runs.filter((r) => r.projectId === projectId).reverse()
     return {
       sources: sources.slice(cursor, cursor + limit).map(({ sections: index, ...s }) => ({ ...s, sectionCount: index.length })),
-      artifacts: artifacts.slice(cursor, cursor + limit).map((artifact) => { const { draft, scenePlan, sceneCoverage, sceneEvidence: _evidence, ...a } = artifact; return { ...a, kind: draft.kind, title: draft.title, dependencies: draft.dependencies, needsReview: this.needsReview(artifact),
+      artifacts: artifacts.slice(cursor, cursor + limit).map((artifact) => { const { draft, scenePlan, sceneCoverage, propPlan, sceneEvidence: _evidence, ...a } = artifact; return { ...a, kind: draft.kind, title: draft.title, dependencies: draft.dependencies, needsReview: this.needsReview(artifact),
+        ...(propPlan ? { propCount: propPlan.props.length, independentPropCount: propPlan.props.filter((item) => item.treatment === 'independent').length } : {}),
         ...(scenePlan ? { sceneCount: scenePlan.scenes.length } : {}), ...(sceneCoverage ? { coverageSceneId: sceneCoverage.sceneId } : {}) } }),
       runs: runs.slice(cursor, cursor + limit).map(({ result: _result, task, ...run }) => ({ ...structuredClone(run), task: task.slice(0, 300) })),
       next: cursor + limit < Math.max(sources.length, artifacts.length, runs.length) ? cursor + limit : null,
@@ -168,6 +169,11 @@ export class CreativeProjects {
       throw new CanvasError('阶段检查点必须引用本批实际保存成果', 403, 'CREATIVE_SCOPE')
     for (const artifactId of checkpoint.artifactIds) this.artifact(projectId, artifactId)
     run.checkpoint = structuredClone(checkpoint); run.updatedAt = Date.now()
+  }
+  execution(projectId: string, id: string, execution: NonNullable<CreativeRun['execution']>) {
+    const run = this.state.runs.find((r) => r.id === id && r.projectId === projectId)
+    if (!run || run.state !== 'running') throw new CanvasError('只能推进本批仍在运行的工作单元', 409, 'SPECIALIST_INCOMPLETE')
+    run.execution = structuredClone(execution); run.updatedAt = Date.now()
   }
   recordRead(projectId: string, taskId: string, range: { sourceId: string; start: number; end: number }) {
     const run = this.state.runs.find((r) => r.id === taskId && r.projectId === projectId)

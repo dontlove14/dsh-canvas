@@ -156,13 +156,14 @@ export const GenerationParamsSchema = z.object({
 export type GenerationParams = z.infer<typeof GenerationParamsSchema>
 export const TtsParamsSchema = z.object({
   type: z.literal('tts'),
-  reference_id: z.string().max(512).default(''),
+  // ADR-0126: retained only to read historical graphs and task snapshots.
+  reference_id: z.string().max(512).optional(),
   reference_text: z.string().max(32000).optional(),
   speed: z.number().finite().positive().default(1),
   volume: z.number().finite().default(0),
 }).strict()
 export type TtsParams = z.infer<typeof TtsParamsSchema>
-export function defaultTtsParams(): TtsParams { return { type: 'tts', reference_id: '', speed: 1, volume: 0 } }
+export function defaultTtsParams(): TtsParams { return { type: 'tts', speed: 1, volume: 0 } }
 export function isTtsParams(params: GenerationParams | TtsParams | null): params is TtsParams { return !!params && 'type' in params && params.type === 'tts' }
 export const FISH_TTS_ENDPOINT = 'https://api.modellink.online/fish/v1/tts'
 export const FISH_TTS_MODEL = 's1'
@@ -297,7 +298,7 @@ export function validateTtsText(text: string): void { if (!text.trim() || !text.
 export function validateTtsReferences(params: TtsParams, references: readonly Pick<Asset, 'kind'>[], requireTranscript = true): void {
   if (references.length > 1) throw new Error('FishTTS 最多连接一份参考音频')
   if (references.some((asset) => asset.kind !== 'audio')) throw new Error('FishTTS 只能连接音频素材')
-  if (references.length && params.reference_id.trim()) throw new Error('音色 ID 与参考音频只能二选一，请先清空音色 ID')
+  if (!references.length && requireTranscript) throw new Error('请将一份参考音频连接到左侧输入端口；当前 FishTTS 不支持音色 ID')
   if (references.length && requireTranscript && !params.reference_text?.trim()) throw new Error('请填写参考音频原文')
 }
 export const TaskSchema = z.object({

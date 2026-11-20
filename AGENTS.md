@@ -1,5 +1,17 @@
 # 开发交付规则
 
+- Agent跨画布引入按[ADR-0125](docs/adr/0125-scoped-agent-cross-canvas-media-import.md)：main用canvas_media_catalog按真实源ID分页只读取选择元数据；executor canvas_import_media按精确items源canvasId/assetId/hash、purpose和落点复制到当前目标，不自由选源/切换。started前预检owner/ready/hash/限额/重复/异图，复制与提交复验精确授权/epoch/取消/目标CAS；原请求冻结恢复，新nodeIds/assetIds供下一批引用，阶段核全部节点。纯复制不选生成模型、不重派旧批/付费任务、不重送审；原审核继承与手动UI保持，不改图/DDL/历史身份。
+
+- 主级画布管理按[ADR-0124](docs/adr/0124-main-canvas-cru-and-safe-switching.md)：canvas_catalog只读owner目录真实ID/revision，canvas_open新建/按ID打开同会话切换，canvas_update仅已打开受控画布rename/move，删除禁用；节点写入仍executor。同根切换释放旧图并增epoch、撤旧子级写权限/模型/静音，不取消主级或重派任务；不同根busy与真实用户交接保持。创建前检查原控制/取消，原operationId回执优先；control.mode=agent代表成功，presentation.deferred仅界面延迟，不以此重复建图或要求手动切换，不改图/DDL/历史身份。
+
+- 物品资产按[ADR-0123](docs/adr/0123-prop-necessity-selection-before-asset-generation.md)：assets先用propPlan筛必要性，普通一两次物品交分镜描述、陈设随场景；跨不同片段反复出现且需同件外观才独立，标志/关键剧情/真实用户指定可有据例外，同段切镜不凑次数，未知不猜高频。主级复核后仅入选且确需新图的条目进新节点阶段，筛掉项不报缺图、不缩已启动目标。正式assets物品规格带propRefs、执行prop-multiview带propRef及精确artifactIds，宿主派发前/实际写入核有效条目/文件/授权；原用途省略不绕过，普通编辑保持，不加工具/图/DDL/历史迁移或自动生成。
+
+- 阶段按[ADR-0122](docs/adr/0122-goal-based-stages-and-continuous-internal-work.md)：主级canvas_stage声明用户完整目标/必交清单，分批保存、专业返回、跨角色复核及部分节点只record进度，允许阶段内继续补派；不按角色/工具/批次结束。真实成果身份/类型/数量、原文件与当前节点核验齐全且活动为零才finish completed；真实缺用户输入/点击、无法推进、用户暂停分别needs-user/blocked/paused，部分失败不称完成、不逐批final。所有本阶段已准备节点一次交生成，父图/覆盖/认可前置不绕过。旧记录兼容、未完成原阶段续作，原批/付费任务不重派，不改图/DDL/历史身份；替代0117/0120/0121逐批结束要求。
+
+- 派发与选型按[ADR-0121](docs/adr/0121-model-confirmation-lifetime-and-dispatch-preflight.md)：同根同画布人工接管/生成交接保留有效模型确认和图片用途，只取消待答问题，epoch/无声授权与旧子级写权限仍撤销；换画布/卸载/主动换型/配置能力变化仍失效。主级派发前只读核模型/用途/参数/真实引用/修订，缺确认主级解决，原key/input先查回执，新批通过预检后才记started/启动子级；普通编辑/草稿保持，提交继续复验。子级原inspect只读当前范围及modelPlanValid，不更新旧计划、不自选/恢复撤权。零成果失败不结束阶段，部分成果仍原卡片final；并行只核自身commands，不重派旧/付费批次，不改图/DDL/历史身份。
+
+- 子级执行按[ADR-0120](docs/adr/0120-child-compaction-work-units-and-reasoning-sync.md)：七类子预设隔离压缩，推理强度在派发/每请求随主级最新选择同步，默认清旧值，不降档。长专业任务workUnits最多12个有序小单元，同原运行批次保存并核回执；全批最多2次续接max-tokens或有新保存的partial，连续2次无保存/真实错误/无效格式/取消停。原授权及同批已存成果可读，当前实例读范围独立，累计只审计；保存身份/认可不改。execution保留逐次stopReason/code和原childId，胶囊仅整批最终完成；内部单元不跳过0117关键阶段。重启/旧批次/执行者commands/付费生成不自动重派，不改图/DDL/历史身份。
+
 - 执行交接按[ADR-0119](docs/adr/0119-execution-admission-and-scene-preflight.md)：只把省略canvasId与本批受控ID视为等价，写入/回执沿原commands形态，跨画布和其余创作字段仍精确拒绝；报错给差异字段不泄露值。新派发前只读场景预检与写入共用条件，细节用独立detail条目，父图/七项覆盖缺口先处理；普通分支独立，补区不循环阻塞。主级核真实failures/code与回执，不凭summary认定全参数合规或反复换ID/删字段探路，不扩工具/资料权限、不重放旧批次，不改图/DDL/历史身份。
 
 - 父子场景按[ADR-0118](docs/adr/0118-parent-scene-provenance-and-panorama-coverage.md)：assets保存scenePlan最少共享父级，contained子房间仍可21:9全景。父图实际成功出图、assets/review前一步真实看图并保存四周/顶底/接缝七项sceneCoverage后才派生普通子场景；缺区coverage-supplement可先引用真实父图补区，再重新检查。sceneRef与真实references/token同次保存，执行者明确获授计划/覆盖；来源核原成功task-snapshot与creative-scenes独立意图，不信当前连线/最新图。布局依据与隐藏区明确，专业完整不自动认可，阶段按0117；不改图/DDL/旧任务/成果身份，不自动生成/裁图。
@@ -28,11 +40,11 @@
 
 - Agent 空间同角色展示按[ADR-0103](docs/adr/0103-agent-space-one-figure-per-role.md)：展开办公室和缩小站台均每角色一个形象，无论多少真实并行实例；任一本轮成员实际工作就保持工作，部分结束不重启工作循环，不同角色分别保留。原日志和逐实例画布光标不合并，交接按真实成员映射到稳定角色形象，不重播历史，不改任务/图/DDL。
 
-文档类型：操作指南；负责人：项目维护者 / 开发执行者；最近核对：2026-11-17。
+文档类型：操作指南；负责人：项目维护者 / 开发执行者；最近核对：2026-11-19。
 
 本文件供后续开发执行者进入仓库时读取。完整规则以 [ADR-0021](docs/adr/0021-local-update-and-package-retention.md) 为准，具体操作见[运行指南](docs/operations.md)。每轮修改完成时核对；目标环境、检查或保留规则变化时同步更新。
 
-- Fish音色按[ADR-0091](docs/adr/0091-fish-voice-discovery-cloning-and-chat-auditions.md)：voice子级核验官网候选，主级协调用户选择；无可用ID或官网无法访问时，主级指引用户在可访问设备选音色、从详情地址`/m/`后复制ID发回对话，收到用户ID不再次查找或要求官网核验。试听以真实ID通过原TTS队列合成，对话播放器只读原任务且不自动播放/重生成。复刻只接受一份音频边，与ID互斥，reference_text为参考原文、prompt为新朗读文字；TTS不插媒体token。旧“不接受TTS输入”规则由0091替代，图/DDL保持。
+- FishTTS按[ADR-0126](docs/adr/0126-fishtts-audio-reference-only.md)：ModelLink仅接受一份真实参考音频和真实reference_text，prompt为新朗读文字，无媒体token，不填写/发送reference_id。节点始终开放音频输入，缺音频/原文提交前拒绝；旧ID仅历史读取，不迁移图/任务。voice暂时禁用，新派发目录移除、宿主绑定/预设请求拒绝，无业务工具/Skill注入；内部角色/文件/历史身份保留。主级协调参考音频和精确TTS数量授权，audio规格，不下载样音、不猜转写；播放器只读原任务不自动播放/重生成。替代0091的ID查找/试听分支，视频有声默认和静音权限保持。
 
 - 每轮修改完成且必要检查通过后，主动完成版本更新、构建、打包、本地插件安装、Harness 重启和加载核验，再交付给用户；不要停在“源码已修改”或让用户重复手动安装。
 - 当前已授权目标为本机 Harness `web` profile、`http://127.0.0.1:3080`。沿用既有配置，不重复初始化 profile；默认不操作5173开发实例。

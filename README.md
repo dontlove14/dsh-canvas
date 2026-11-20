@@ -1,5 +1,17 @@
 # 无限画布 · DeepSeek Harness 插件
 
+0.2.171：FishTTS 改为只用一份参考音频生成，填写参考音频原文与本次新朗读文字，移除音色 ID 输入；旧 ID 节点可接音频，历史记录保留。音色查找子 Agent 暂时禁用，主级协调音频，audio 准备语音规格。见[参考音频契约](docs/adr/0126-fishtts-audio-reference-only.md)。
+
+0.2.170：主 Agent 可查找其他画布的具体素材，执行子 Agent 按精确清单独立引入图片、视频和音频，后续使用目标新 ID。复用原请求恢复与审核继承，复制期间接管、切换或目标变动会阻止提交；纯引入无需选生成模型。见[跨画布引入权限](docs/adr/0125-scoped-agent-cross-canvas-media-import.md)。
+
+0.2.168：物品先筛必要性。普通一两次物件直接写视频提示词，陈设随场景；跨片段复用且需同件外观、标志/关键剧情/用户指定物品才独立。主 Agent 复核后确定生图数量，专业规格与节点准备必须引用实际入选条目，普通物件无图不阻塞视频。见[物品资产筛选](docs/adr/0123-prop-necessity-selection-before-asset-generation.md)。
+
+0.2.167：阶段按完整用户目标交付。分批保存、专业返回、复核与部分节点只更新进度，全部必交成果齐全才交审；真实用户输入、点击生成和无法继续的问题仍暂停。8份规划可分批完成但统一审核，8个节点全部准备后统一交生成。见[完整目标阶段](docs/adr/0122-goal-based-stages-and-continuous-internal-work.md)。
+
+0.2.166：人工操作后保留仍有效的图片/视频模型确认，主 Agent 在派发前检查模型、参数与真实引用；缺少确认先在主级处理。零成果失败可继续补前置；并行子 Agent 只核自己的清单。部分成果交付的阶段粒度由0122调整。见[派发与模型确认](docs/adr/0121-model-confirmation-lifetime-and-dispatch-preflight.md)。
+
+0.2.165：子智能体自动压缩上下文，长专业任务按小单元及时保存并有限续接；推理强度随主智能体当前选择自动同步。已保存成果保留，取消或真实错误停止续接。见[子级执行](docs/adr/0120-child-compaction-work-units-and-reasoning-sync.md)。
+
 0.2.163：同套房、楼内房间先生成共享父场景，再用真实父图派生子场景。全景实际检查四周、顶部、地面与接缝，缺区先补图后派生；子房间全景仍21:9，隐藏空间按明确布局依据处理。见[父场景与覆盖](docs/adr/0118-parent-scene-provenance-and-panorama-coverage.md)。
 
 0.2.161：人物、物品资产默认16:9多视图，场景全景21:9并规划四周与顶底覆盖；选型按真实比例能力筛选。场景细节从用户认可的全景参考派生，各阶段仍先检查。见[资产覆盖与选型](docs/adr/0116-multiview-assets-and-panorama-model-requirements.md)。
@@ -20,7 +32,7 @@
 
 0.2.153：Agent在正式分镜/生图规格前确认对应模型，按当前型号能力规划生成片段，并自动加载GPT Image、Banana、Seedream、Seedance、MiniMax、Wan或Kling提示词方法。详见[模型创作流程](docs/adr/0108-model-first-planning-and-family-prompt-skills.md)。
 
-<!-- 文档类型：说明；负责人：项目维护者；最近核对：2026-11-16。 -->
+<!-- 文档类型：说明；负责人：项目维护者；最近核对：2026-11-19。 -->
 
 <p align="center">
   <img src="src/client/brandLogo.png" alt="无限画布首页：Agent 对话与素材创作画布">
@@ -47,7 +59,7 @@
 
 写下你想要的画面，选择模型与参数，就可以生成图片或视频；也可以上传已有图片，作为下一次创作的参考。
 
-语音生成使用 FishTTS，填写文字和音色 ID，生成后可以直接试听、下载。
+语音生成使用 FishTTS，连接一份参考音频、填写音频原文和本次要朗读的新文字，生成后可以直接试听、下载。
 
 | 类型 | 当前支持的主要系列 |
 | --- | --- |
@@ -105,7 +117,7 @@ dsh plugin --profile web add "/完整路径/dsh-canvas-版本号.tgz"
 
 1. 在「对象存储」中填写阿里云 OSS 的 Bucket、地域和访问密钥，测试并保存。
 2. 在「模型设置」中选择模型与供应商，填写自己的 API Key；需要 Endpoint ID 的型号再填写对应 ID。
-3. 如果要生成语音，配置 FishTTS 的 API Key，并准备你要使用的音色 ID。
+3. 如果要生成语音，配置 FishTTS 的 API Key，并准备一份参考音频及其中实际说出的文字。
 
 素材会保存到你配置的对象存储。模型与存储服务的费用按对应平台的账户规则收取。
 

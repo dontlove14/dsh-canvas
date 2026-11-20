@@ -1,15 +1,17 @@
 ---
 name: canvas-fish-voice-evidence
-description: Verify provenance of Fish candidate evidence. Use before candidate handoff, not audio playback or compatibility claims.
+description: Verify scoped audio reference provenance before handoff, not playback, transcription or website ID claims.
 ---
-# 音色候选证据
+# 参考音频证据
 
-输入：本批fish工具返回的官网记录、真实ID、详情URL与描述。候选必须对应本批实际读取证据；旧标题、外部文章或猜测ID不能升级为候选。
+voice 子 Agent 暂时禁用，本方法仅保留历史兼容，不可派发或执行新任务。
 
-逐条检查官方主机与/m/路径、ID一致、页面实际可访问、描述支持方向。区分官方公开文字、自己的匹配判断和未试听事项；删除无证据断言。
+输入：本批获授真实音频 assetId、现有原文与用途。逐条核对实际音频及 draft.assetIds，禁止用官网 ID、旧标题或描述代替素材。
 
-例：“页面描述为普通话低沉男声，适合稳重方向；尚未合成试听”可交接。“我听过且肯定兼容ModelLink”无真实证据则不能写。
+audio-plan content 使用 references 数组，每项 assetId、可选 reference_text、suitability；limitation 非空。未知原文省略并声明缺口，references=[] 可用于缺声源，不编造候选。宿主拒绝未获授、非音频、重复或未记入成果的 ID。
 
-交付audio-plan，content是JSON：candidates数组每项含原详情voice回执的id/title/description/sourceUrl/sourceHash/retrievedAt，加suitability；limitation为非空未试听/未核验或失败说明。全部原字段逐项匹配本批回执，不添加字段。缺官网证据candidates=[]而非编造候选。候选不是用户已选音色；主级协调选择和真实TTS试听。
+例：用户提供的音频及原文可作为候选，明确“尚未试听”；仅凭文件名不能断言低沉男声、无噪、兼容质量或已经转写。旧 Fish 官网候选文档仅为历史，不可作为当前可生成声源。
 
-检查ID/URL/本批证据、无样音下载、无未经验证质量保证。用户给定ID走主级直接使用流程，不以本Skill再次查找。
+只交主级协调选择，一次 TTS 必须一份真实音频和真实原文，prompt 是新朗读文字；不下载样音、不自动合成、不改历史认可。
+
+交付与检查：当前暂停，不产生新交付；保留历史文件，恢复须重新检查实际能力、来源授权和工具权限。

@@ -5,6 +5,9 @@ import type {} from '@deepseek-ai/dsh-api-session-controller'
 import type {} from '@deepseek-ai/dsh-agent-preset-registry'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import type { UserMessage } from '@deepseek-ai/dsh-llm'
+import type { LlmCallConfig } from '@deepseek-ai/dsh-llm'
+import { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
+import type { CreativeRun } from '../../shared/creative'
 import { GENERATION_HANDOFF_REASON, isGenerationHandoff, INTERNAL_CANVAS_PRESETS, type CanvasControl, type SpecialistRole } from '../../shared/agent'
 import type { CanvasGraph } from '../../shared/contracts'
 import type { CanvasService } from '../service'
@@ -43,6 +46,7 @@ export class CanvasAgentCoordinator extends Service {
   readonly stages: CreativeStages
   readonly collaboration: AgentCollaboration
   private bindings = new Map<string, CreativeBinding>()
+  private reads = new Map<string, CreativeRun['readRanges']>()
   private executions = new Map<string, { control: CanvasControl; commands: ExecutionCommand[]; allowTts: boolean; inputRevision: number; fingerprints: Map<string, string>;
     failures: Array<{ tool: string; operationId: string; code: string }> }>()
   readonly executionScheduler: ExecutionScheduler
@@ -51,7 +55,7 @@ export class CanvasAgentCoordinator extends Service {
   private queue: Promise<unknown> = Promise.resolve()
   private children = new Map<string, Set<() => Promise<void>>>()
   private revoked = new Set<string>()
-  private routes = new Map<string, { provider: string; model: string }>()
+  private routes = new Map<string, Pick<LlmCallConfig, 'provider' | 'model' | 'reasoningEffort'>>()
   private specialistRuns = new Map<string, Promise<unknown>>()
   private restrictions = new Map<Agent, { preset: string; dispose: () => void }>()
   private manualInputs = new Map<string, Set<string>>()
@@ -109,7 +113,7 @@ export class CanvasAgentCoordinator extends Service {
     return work
   }
   register(agent: Agent, role: AgentMember['role'], rootId = agent.id) {
-    capabilities(role)
+    if (capabilities(role).disabled) throw new CanvasError('音色查找子 Agent 已暂停', 403, 'AGENT_ROLE_DISABLED')
     if (role === 'main' && this.members.get(agent.id)?.agent !== agent &&
       this.ledger.controls().some((control) => control.sessionId === agent.id && control.mode === 'manual')) this.rememberManualInputs(agent)
     this.members.set(agent.id, { agent, role, rootId })
@@ -144,7 +148,7 @@ export class CanvasAgentCoordinator extends Service {
     if (this.members.get(agent.id)?.role === 'main') void this.handoffs.settle(agent.id, true).catch(() => {})
     this.members.delete(agent.id)
     this.presentation.endExecutor(agent.id)
-    this.bindings.delete(agent.id); this.executions.delete(agent.id)
+    this.bindings.delete(agent.id); this.executions.delete(agent.id); this.reads.delete(agent.id)
     this.generationModels.clear(agent)
     this.videoSound.clear(agent)
     this.scenes.clear(agent)
@@ -158,15 +162,45 @@ export class CanvasAgentCoordinator extends Service {
     this.presentation.changed()
     this.executionScheduler.changed()
   }
-  setRoute(agent: Agent, route: { provider: string; model: string }) {
+  setRoute(agent: Agent, route: Pick<LlmCallConfig, 'provider' | 'model' | 'reasoningEffort'>) {
     const previous = this.routes.get(agent.id)
     if (previous && (previous.provider !== route.provider || previous.model !== route.model)) this.generationModels.clear(agent)
-    this.routes.set(agent.id, { ...route })
+    this.routes.set(agent.id, { provider: route.provider, model: route.model, reasoningEffort: route.reasoningEffort })
   }
   route(agent: Agent) {
-    const route = this.routes.get(agent.id)
+    const root = this.rootAgent(agent), route = this.routes.get(root.id)
     if (!route) throw new CanvasError('尚未核验主 Agent 模型', 409, 'AGENT_MULTIMODAL_REQUIRED')
-    return route
+    const latest = [...root.session.snapshotEvents()].reverse().find((event) => event.type === 'model/selection' || event.type === 'request/header')
+    const selection = latest?.type === 'model/selection' ? latest.data
+      : latest?.type === 'request/header' ? { ...latest.data.header.config,
+        reasoningEffort: latest.data.header.adapterDefaults?.reasoningEffort ? undefined : latest.data.header.config.reasoningEffort } : undefined
+    if (selection && (selection.provider !== route.provider || selection.model !== route.model))
+      throw new CanvasError('主 Agent 模型已变化，须先核验新选择再继续派发', 409, 'AGENT_MODEL_CHANGED')
+    const effort = selection ? selection.reasoningEffort : route.reasoningEffort
+    return { ...route, reasoningEffort: effort === undefined ? undefined : ReasoningEffortId(effort) }
+  }
+  syncReasoning(agent: Agent, config: LlmCallConfig) {
+    const route = this.route(agent)
+    if (config.provider !== route.provider || config.model !== route.model)
+      throw new CanvasError('子 Agent 模型与主 Agent 当前模型不一致', 409, 'AGENT_MODEL_CHANGED')
+    if (route.reasoningEffort === undefined) delete config.reasoningEffort
+    else config.reasoningEffort = route.reasoningEffort
+    return config
+  }
+  recordRead(agent: Agent, range: CreativeRun['readRanges'][number]) {
+    this.binding(agent)
+    const ranges = [...this.reads.get(agent.id) ?? [], range].sort((a, b) => a.sourceId.localeCompare(b.sourceId) || a.start - b.start)
+    const merged: CreativeRun['readRanges'] = []
+    for (const item of ranges) {
+      const last = merged.at(-1)
+      if (last?.sourceId === item.sourceId && item.start <= last.end) last.end = Math.max(last.end, item.end)
+      else merged.push({ ...item })
+    }
+    this.reads.set(agent.id, merged)
+  }
+  readRanges(agent: Agent) {
+    this.binding(agent)
+    return structuredClone(this.reads.get(agent.id) ?? [])
   }
   member(agent: Agent) {
     const member = this.members.get(agent.id)
@@ -180,15 +214,21 @@ export class CanvasAgentCoordinator extends Service {
   }
   bind(agent: Agent, binding: CreativeBinding) { taskSkills(this.member(agent).role, binding.skillNames); this.bindings.set(agent.id, structuredClone(binding)) }
   prepareChild(id: string, rootId: string, role: AgentMember['role'], binding: CreativeBinding, control?: CanvasControl, commands?: ExecutionCommand[], allowTts = false, inputRevision?: number) {
+    if (role === 'voice') throw new CanvasError('音色查找子 Agent 已暂停', 403, 'AGENT_ROLE_DISABLED')
     taskSkills(role, binding.skillNames)
     this.prepared.set(id, { rootId, role, binding: structuredClone(binding), control, commands, allowTts, inputRevision })
     return () => { this.prepared.delete(id) }
   }
   binding(agent: Agent) {
+    const binding = this.bindingSnapshot(agent)
+    this.generationModels.assertPlan(this.rootAgent(agent), binding.planningModels)
+    return binding
+  }
+  /** Inspect only: stale model plans remain visible, and do not become a fresh grant. */
+  bindingSnapshot(agent: Agent) {
     this.member(agent)
     const binding = this.bindings.get(agent.id)
     if (!binding) throw new CanvasError('子 Agent 未获得本批次任务授权', 403, 'AGENT_FORBIDDEN')
-    this.generationModels.assertPlan(this.rootAgent(agent), binding.planningModels)
     return structuredClone(binding)
   }
   grantExecution(agent: Agent, control: CanvasControl, commands: ExecutionCommand[], allowTts: boolean, inputRevision?: number) {
@@ -196,7 +236,8 @@ export class CanvasAgentCoordinator extends Service {
     const previous = this.executions.get(agent.id)
     if (previous?.control.epoch === control.epoch && hash(previous.commands) === hash(commands)) return
     const state = this.canvas.store.state(control.canvasId), resources = executionResources(commands, state.graph)
-    const fingerprints = new Map([...new Set([...resources.read, ...resources.write])].filter((key) => key !== '*')
+    const fingerprints = new Map([...new Set([...resources.read, ...resources.write])].filter((key) =>
+      key !== '*' || commands.some((command) => command.tool === 'canvas_import_media'))
       .map((key) => [key, resourceFingerprint(key, state.graph, state.assets)]))
     this.executions.set(agent.id, { control: structuredClone(control), commands: structuredClone(commands), allowTts, fingerprints, inputRevision: inputRevision ?? state.graphRevision, failures: [] })
     const binding = this.bindings.get(agent.id)
@@ -215,6 +256,7 @@ export class CanvasAgentCoordinator extends Service {
   executionCommitted(agent: Agent, command: ExecutionCommand) {
     const grant = this.executions.get(agent.id)!
     const state = this.canvas.store.state(grant.control.canvasId)
+    if (grant.fingerprints.has('*')) grant.fingerprints.set('*', resourceFingerprint('*', state.graph, state.assets))
     for (const key of executionResources([command], state.graph).write) if (key !== '*')
       grant.fingerprints.set(key, resourceFingerprint(key, state.graph, state.assets))
   }
@@ -275,6 +317,7 @@ export class CanvasAgentCoordinator extends Service {
       const grant = this.executions.get(agent.id)
       if (!grant || grant.control.canvasId !== control.canvasId || grant.control.epoch !== control.epoch)
         throw new CanvasError('画布执行授权已失效', 403, 'AGENT_EXECUTION_SCOPE')
+      this.generationModels.assertPlan(this.rootAgent(agent), this.bindings.get(agent.id)?.planningModels)
     }
     // The root may finish its reminder and inspect saved inputs after yielding;
     // all writes remain revoked, and cancelled children get no such exception.
@@ -308,8 +351,40 @@ export class CanvasAgentCoordinator extends Service {
     if (!member || member.role !== 'main') throw new CanvasError('请先在对话中选择「无限画布」Agent 预设', 409, 'AGENT_SESSION_REQUIRED')
     const admittedEpoch = this.control(canvasId).epoch
     if (expectedEpoch !== undefined && expectedEpoch !== admittedEpoch) throw new CanvasError('控制状态已变化，请核对当前画布', 409, 'AGENT_CONTROL_REVOKED')
+    const origin = this.session(sessionId).canvas
+    return this.serial(() => this.delegateInQueue(canvasId, sessionId, revision, admittedEpoch, source, () => {
+      const current = this.session(sessionId).canvas
+      if (current?.canvasId !== origin?.canvasId || current?.epoch !== origin?.epoch)
+        throw new CanvasError('会话画布已变化，请核对当前画布', 409, 'AGENT_CONTROL_REVOKED')
+    }))
+  }
+  /** Catalogue creation and switching share admission before any durable create. */
+  async openCanvas<T extends { id: string }>(agent: Agent, signal: AbortSignal, resolve: (guard: () => void) => Promise<T>) {
+    const origin = this.session(agent.id).canvas
+    const guard = () => {
+      signal.throwIfAborted()
+      if (this.member(agent).role !== 'main') throw new CanvasError('只有主 Agent 可以打开画布', 403, 'AGENT_FORBIDDEN')
+      const current = this.session(agent.id).canvas
+      if (current?.canvasId !== origin?.canvasId || current?.epoch !== origin?.epoch)
+        throw new CanvasError('会话画布已变化，请核对当前画布', 409, 'AGENT_CONTROL_REVOKED')
+      if (current) this.assert(agent, current)
+    }
+    guard()
     return this.serial(async () => {
+      guard()
+      const result = await resolve(guard)
+      guard()
+      const control = await this.delegateInQueue(result.id, agent.id, undefined, this.control(result.id).epoch, undefined, guard)
+      return { result, control }
+    })
+  }
+  private async delegateInQueue(canvasId: string, sessionId: string, revision: number | undefined, admittedEpoch: number,
+    source: 'user-message' | undefined, guard: () => void) {
+      guard()
+      const member = this.members.get(sessionId)
+      if (!member || member.role !== 'main') throw new CanvasError('主 Agent 身份已失效', 403, 'AGENT_FORBIDDEN')
       const snapshot = await this.canvas.store.snapshot(canvasId)
+      guard()
       if (this.control(canvasId).epoch !== admittedEpoch) throw new CanvasError('控制状态已更新，请重新委托', 409, 'AGENT_CONTROL_REVOKED')
       if (revision !== undefined && revision !== snapshot.graphRevision) throw new CanvasError('请先保存当前画布后再委托', 409, 'GRAPH_CONFLICT')
       const c = this.control(canvasId)
@@ -317,20 +392,30 @@ export class CanvasAgentCoordinator extends Service {
         throw new CanvasError('正在等待用户检查参数并点击生成；只有新消息可恢复 Agent 操作', 409, 'AGENT_MANUAL_GENERATION_REQUIRED')
       if (c.mode === 'agent' && c.sessionId !== sessionId) throw new CanvasError('画布正由另一会话操作，请先人工接管', 409, 'AGENT_CANVAS_BUSY')
       if (c.mode === 'agent' && c.sessionId === sessionId) return c
-      for (const other of this.ledger.controls()) if (other.sessionId === sessionId && other.canvasId !== canvasId && other.mode === 'agent') throw new CanvasError('请先接管上一张画布', 409, 'AGENT_SESSION_BUSY')
+      const switching = this.ledger.controls().some((other) => other.sessionId === sessionId && other.canvasId !== canvasId)
       for (const other of this.ledger.controls()) if (other.sessionId === sessionId && other.canvasId !== canvasId)
-        { this.ledger.setControl({ ...other, sessionId: null }); this.generationModels.clear(member.agent) }
+        this.ledger.setControl({ ...other, sessionId: null, mode: 'manual', epoch: other.epoch + 1,
+          updatedAt: Date.now(), reason: '主 Agent 切换画布' })
+      if (switching) {
+        this.generationModels.clear(member.agent); this.videoSound.clear(member.agent); this.scenes.clear(member.agent)
+        for (const [id, child] of this.members) if (child.rootId === sessionId && id !== sessionId) {
+          this.executions.delete(id); this.presentation.endExecutor(id)
+          child.agent.cancel({ kind: 'user' })
+        }
+        for (const [id, prepared] of this.prepared) if (prepared.rootId === sessionId) this.prepared.delete(id)
+        for (const dispose of this.children.get(sessionId) ?? []) void dispose().catch(() => {})
+      }
       const previous = this.ledger.handoff(canvasId)
       const summary = handoffSummary(previous?.graph, snapshot.graph, snapshot.graphRevision)
       const next: CanvasControl = { canvasId, sessionId, mode: 'agent', epoch: c.epoch + 1, updatedAt: Date.now() }
       this.revoked.delete(sessionId)
       this.manualInputs.delete(sessionId)
       this.ledger.setControl(next)
+      this.presentation.changed(); this.executionScheduler.changed()
       this.ledger.setHandoff(canvasId, hash(snapshot.graph), summary, snapshot.graph)
       await this.ledger.persist()
       await this.presentation.publish(next, `delegate:${next.epoch}`, 'open', snapshot.graphRevision, [])
       return next
-    })
   }
   /** Called in the shared commit queue after the presentation receipt. */
   handoffGeneration(agent: Agent, control: CanvasControl, summary: string, graph: CanvasGraph) {
@@ -339,7 +424,7 @@ export class CanvasAgentCoordinator extends Service {
       updatedAt: Date.now(), reason: GENERATION_HANDOFF_REASON }
     this.ledger.setControl(next)
     this.videoSound.clear(agent)
-    this.rememberManualInputs(agent); this.generationModels.clear(agent); this.revoked.add(agent.id)
+    this.rememberManualInputs(agent); this.generationModels.suspend(agent); this.revoked.add(agent.id)
     this.ledger.setHandoff(control.canvasId, hash(graph), summary, graph)
     for (const member of this.members.values()) if (member.rootId === agent.id && member.agent !== agent) member.agent.cancel({ kind: 'user' })
     for (const dispose of this.children.get(agent.id) ?? []) void dispose().catch(() => {})
@@ -354,7 +439,7 @@ export class CanvasAgentCoordinator extends Service {
     this.executionScheduler.changed()
     if (c.sessionId) {
       const main = this.members.get(c.sessionId)?.agent
-      if (main) { this.rememberManualInputs(main); this.generationModels.clear(main); this.videoSound.clear(main) }
+      if (main) { this.rememberManualInputs(main); this.generationModels.suspend(main); this.videoSound.clear(main) }
       this.revoked.add(c.sessionId)
       for (const member of this.members.values()) if (member.rootId === c.sessionId) member.agent.cancel({ kind: 'user' })
       for (const dispose of this.children.get(c.sessionId) ?? []) void dispose().catch(() => {})
@@ -375,7 +460,9 @@ export class CanvasAgentCoordinator extends Service {
     } }
   }
   async specialist(agent: Agent, key: string, args: unknown, operation: () => Promise<unknown>,
-    options: { signal?: AbortSignal; resources?: Resources; group?: boolean } = {}) {
+    options: { signal?: AbortSignal; resources?: Resources; group?: boolean; preflight?: () => Promise<void> } = {}) {
+    if (args && typeof args === 'object' && 'role' in args && args.role === 'voice')
+      throw new CanvasError('音色查找子 Agent 已暂停', 403, 'AGENT_ROLE_DISABLED')
     const c = this.session(agent.id).canvas
     const valid = () => {
       if (this.member(agent).role !== 'main') throw new CanvasError('只有主 Agent 可以委派', 403, 'AGENT_FORBIDDEN')
@@ -385,9 +472,10 @@ export class CanvasAgentCoordinator extends Service {
     valid()
     const replay = this.ledger.receipt(key, args)
     if (replay) return replay.value
-    this.ledger.receipt(`${key}:started`, args)
+    const started = this.ledger.receipt(`${key}:started`, args)
     const existing = this.specialistRuns.get(key)
     if (existing) return existing
+    if (started) throw new CanvasError('上次专业委派未取得完整结果，请核对原批次；不会自动重提', 409, 'SPECIALIST_INCOMPLETE')
     const scopeId = c?.canvasId ?? agent.id
     const work = (async () => {
       const release = options.group ? () => {} : await this.executionScheduler.acquire(scopeId,
@@ -397,6 +485,8 @@ export class CanvasAgentCoordinator extends Service {
         valid()
         if (this.ledger.receipt(`${key}:started`, args)) throw new CanvasError('上次专业委派未取得完整结果，请核对后使用新操作 ID；不会自动重提', 409, 'SPECIALIST_INCOMPLETE')
         options.signal?.throwIfAborted()
+        await options.preflight?.()
+        valid(); options.signal?.throwIfAborted()
         this.ledger.reserveReceipts([key, `${key}:started`])
         this.ledger.remember(`${key}:started`, args, { started: true })
         await this.ledger.persist()

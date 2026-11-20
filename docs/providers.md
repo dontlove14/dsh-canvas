@@ -1,6 +1,6 @@
 # 模型协议与媒体参考
 
-文档类型：参考；负责人：项目维护者；最近核对：2026-11-03。复核周期和触发条件见[文档导航](index.md)。
+文档类型：参考；负责人：项目维护者；最近核对：2026-11-19。复核周期和触发条件见[文档导航](index.md)。
 
 本页描述[已实现的适配器](../src/host/providers.ts)与[能力定义](../src/shared/contracts.ts)，不是对任何厂商当前线上 API 的兼容认证。真实账户联调仍见[验证记录](verification.md)。
 
@@ -202,6 +202,8 @@ promptFeedback明确blockReason或候选明确安全 / 无图finishReason映射f
 查询返回 ID 必须与所查 ID 一致。有限 progress 截到 0–100；其他状态或无有效 ID 视为不明确响应。完成后构造 `GET videos/:id/content`，使用原配置 Bearer，同 origin 且禁止重定向。未实现 webhook、SSE、取消或获取缩略图。
 
 ## FishTTS 请求与返回
+
+0.2.171：用户于2026-11-19向ModelLink对接确认，当前接口已不支持reference_id，只支持参考音频。插件必须一份真实音频与真实原文，统一发送application/msgpack：`{text:新朗读文字,references:[{audio:实际字节,text:参考原文}],prosody:{speed,volume},format:"mp3"}`；Header model:s1保持。没有音频不回退JSON/默认音色，旧任务不重提交。下方ID请求只记录历史文档行为，已由[ADR-0126](adr/0126-fishtts-audio-reference-only.md)替代；线上音色效果由用户验收。
 
 0.2.122重新核对上述[接口文档](https://apidoc.modellink.online/388232172e0)：references是参考音频列表，MessagePack序列化且覆盖reference_id；每项audio为实际二进制、text为参考音频原文。文档未声明数量上限，用户要求本插件只接一份。音频复刻请求`Content-Type: application/msgpack`，body为`{text:新朗读文字,references:[{audio:音频字节,text:参考原文}],prosody:{speed,volume},format:"mp3"}`，不传reference_id；仍Header model:s1 / Bearer。采用@msgpack/msgpack 3.1.3，不自写编码器、不发Base64 JSON。参考原文字段为params.reference_text，与prompt分开；有效音频签名和maxReferenceBytes在issued之前核对。旧ID路径仍用原JSON。音色目录仅官网公开页读取，不能据此证明网关s1接受该音色；真实试听及复刻效果待用户联调。详情见[ADR-0091](adr/0091-fish-voice-discovery-cloning-and-chat-auditions.md)。
 

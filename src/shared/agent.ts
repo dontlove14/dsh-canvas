@@ -3,12 +3,14 @@ import { z } from 'zod'
 export const CANVAS_PRESET = 'canvas-creator'
 export const AGENT_FOLDER = 'Agent 创作'
 export const StepNote = { note: z.string().trim().min(1).max(180).optional() }
-export const FISH_VOICE_MANUAL_GUIDANCE = '当前安装插件的电脑可能无法访问 Fish Audio 官网。请在能访问官网的手机或电脑上打开 https://fish.audio/，找到想用的音色并进入详情页；地址中 /m/ 后面的那串字符就是音色 ID（地址如 https://fish.audio/m/音色ID/，只复制 ID，不含 / 或后面的 ? 参数）。请把音色 ID 发到这段对话里；拿到后可以继续使用，若需要试听，我会按你的要求合成短音频并在对话中展示。'
+export const FISH_VOICE_MANUAL_GUIDANCE = '当前 ModelLink FishTTS 仅支持参考音频，不支持音色 ID。请上传一份想参考的音频，并提供其中实际说出的文字；连接到语音节点后，再填写这次要朗读的新文字。不能用音色 ID 或音色描述代替音频，也不能猜参考原文。'
 export const DocumentSchema = z.object({
   title: z.string().trim().min(1).max(160), content: z.string().min(1).max(32000),
   category: z.enum(['方案', '简报', '资产', '分镜', '镜头', '音频', '审查', '其他']).default('其他'),
 }).strict()
 export const SpecialistRoleSchema = z.enum(['story', 'assets', 'shots', 'audio', 'review', 'voice'])
+// Keep historical role identities while omitting paused roles from new dispatches.
+export const ActiveSpecialistRoleSchema = z.enum(['story', 'assets', 'shots', 'audio', 'review'])
 export const AgentRoleSchema = z.union([z.literal('main'), z.literal('executor'), SpecialistRoleSchema])
 export type AgentRole = z.infer<typeof AgentRoleSchema>
 /** Registered for native spawn resolution, omitted from the user's preset chooser. */

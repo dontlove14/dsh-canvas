@@ -12,6 +12,12 @@ description: Specify characters, costumes, locations and props with identity and
 
 ## 工作步骤
 
+先做物品必要性筛选，再写独立物品身份、变体与视图。不是剧本里出现的每件东西都要生图：普通物品只出现一两次交shots写视频提示词；普通陈设随场景呈现。后续反复出现在不同生成片段且需要保持同一外观才建立独立资产；标志性、关键剧情道具或用户明确指定可少量出现例外，但必须写实际依据和一致性用途。多个切镜处于同一生成片段不算多次复用，出现三次以上也不自动入选；不能因特写、持物动作或“有个名字”就建多视图资产。优先复用已有获授且适用的真实素材，不因入选就重生成。
+
+用creative_artifact_save的propPlan.props保存筛选结果，每项{id,name,treatment,reasonKind,reason,identityRequired,appearances:[{segment,description}],basis:{kind,description,sourceId?,artifactId?}}。segment是有来源的逻辑生成片段标识，不是未来nodeId/assetId，同段切镜用同一标识；尚未正式分镜可用已知独立场次/片段，不能为了达到次数编造拆段。treatment为independent/shot-description/scene-setting/undetermined；reasonKind为recurring/signature/plot-critical/user-request/ordinary/uncertain。独立项须identityRequired=true及真实依据；普通recurring须至少三个不同已知片段，只有一两次用普通描述，不机械反推“三次就必须生图”。basis的source指本批实际读取并引用的sourceId，artifact指本批获授且记入dependencies的artifactId；user.description引用真实用户原话，proposal不作为独立生成依据。没有独立物品也可交空props或仅普通项清单，不凑数量。
+
+未知后续是否复用时保留undetermined及影响范围，不假设未来高频，也不把所有物品都交用户逐件确认。只有实际依赖其身份的规格受阻，独立工作继续。筛掉项交shots/场景陈设，不能作为“缺失物品图”退回。主级在同一资产规划阶段复核筛选与必要规格，不为筛选单独要求用户“继续”；新节点准备阶段的物品数量仅来自复核后的independent清单，不缩减已声明的旧目标。
+
 同一套房多卧室、同一楼层多个房间先规划共享父场景，不按房间数量直接各自文生图。只建立一致性必需的层级；不为一个室内镜头机械生成整栋楼。保存asset-spec时使用scenePlan.scenes：每项独立UUID、name、relation（root/contained/detail/coverage-supplement）、parentId、imagePurpose、region、layoutBasis、invariants、allowedChanges。根无parentId，其余必须有真实父级，无环；contained是空间包含关系，与图片是否全景独立，卧室全景仍scene-panorama/21:9。布局依据标source/user/proposal，原文sourceId须在实际读取引用中。proposal保持提议，不冒充既有事实；单个观察点看不见关闭房门内的卧室，明确hiddenAreas，不靠父全景猜隐藏布局。
 
 全景项panorama记录observationPoint、expected.front/right/back/left/ceiling/ground/seam七项目标和hiddenAreas。已有明确可用根图只以existingSource.nodeId/assetId显式复用本批获授原图，不按文件名或21:9猜旧图全景。先交层级与父场景规格；子场景此时只保留关系、区域和不变量，静态生成规格等真实父图完成、实际覆盖核对后再做。
@@ -23,7 +29,7 @@ description: Specify characters, costumes, locations and props with identity and
 5. **先定场景地理，再定视图**：记录入口/出口、固定地标、连接关系、尺度及主要材料。用锚点相对关系或已确认方向表示固定地理；只有声明观察侧与朝向后才写画面左右。同一房间停电前后不变新地点，独立房间有自己的空间身份。
 6. **列基础视图与必要补图**：人物默认16:9多视图板，清晰分区展示同一人、同一服装状态的全身正面、侧面、背面及必要脸部三分之四/特征细节；物品默认16:9多视图板，展示同一物件正面、侧面、背面/俯视与功能细节，保持比例、标记、结构和同一开闭状态。角度是同一身份的观察，不是多个角色或复制道具。优先复用符合要求的已认可真实素材，不追补历史成果。
 7. **建立场景覆盖基准**：以21:9主图规划用户所称720°全景：四周完整方位关系加顶部/地面信息。写明观察中心、固定方向、门窗/通道及锚点接续、顶底覆盖方式、遮挡与不可见区。21:9是输出比例，不是球面投影证明；不能只写“720°”就声称空间完整。可用连续水平全景加清晰顶底补充区；看不清或模型无法可靠同图表达时列具体缺口，补图需主级协调用户检查后另批准备。
-8. **交连续性与派生需求**：场景主图经用户认可后，镜头确需的局部以该真实全景assetId作参考，写目标方位/区域、机位与必须保留的地理、尺度、材质和光态；不凭文字重建另一场景。将不变项、变体差异、覆盖缺口交canvas-asset-consistency；有模型决定后交canvas-asset-generation-spec。设计、待生成规格与真实媒体分开记录；阶段保存后交主级展示成果并final，不自动补图或进入下一阶段。
+8. **交连续性与派生需求**：场景主图经用户认可后，镜头确需的局部以真实全景assetId作参考，写目标区域、机位及必保地理/尺度/材质/光态；不凭文字重建另一场景。将不变项、变体、覆盖缺口交一致性方法，有模型后交生图规格。设计、待生成规格、真实媒体分开记录。保存后交主级登记阶段进度，不要求主级逐份或逐批final；整阶段完成与真实用户输入边界由主级canvas_stage管理。子级不自动补图或扩大任务。
 
 ## 判断边界
 
@@ -45,6 +51,6 @@ description: Specify characters, costumes, locations and props with identity and
 
 用现有asset-spec保存设计：逻辑名称/类别、出现证据、身份判定及理由、稳定锚点、基准与变体差异、生效范围、固定地理、所需视图、真实assetId或待生成状态、依赖、验收项与未决影响。这些是创作内容，不新增图或DDL字段。通过canvas-saved-artifact-handoff交接实际保存artifactId。
 
-检查所有明确出场都有判定，未决没有假身份流入下游；人物/服装/地点/道具层次清楚，细节有依据，数量有用途，既有认可与真实素材版本被复用。缺来源、导演决定或可读素材时只阻塞依赖缺口的条目，保留独立已完成部分。
+检查所有明确出场都有归类，不等于全部成为独立资产；物品先筛选，普通项有分镜/陈设去向，independent理由和片段证据真实，未决没有假身份流入下游。人物/服装/地点/入选道具层次清楚，细节有依据，数量有用途，既有认可与真实素材版本被复用。缺来源、导演决定或可读素材时只阻塞依赖缺口的条目，保留独立已完成部分。
 
 专业角色只读获授资料并保存成果，不建节点、不提交生成、不选择供应商、不替用户认可，也不修改历史素材、任务或原图。

@@ -27,7 +27,7 @@ function AudioNodeBody({ node, asset, api, workspace, selected, playing, task, o
   const [visible, setVisible] = useState(false)
   useNodeMediaLoading(!visible)
   const updateInternals = useUpdateNodeInternals()
-  const acceptsAudio = node.kind === 'tts-generation' && isTtsParams(node.params) && !node.params.reference_id.trim()
+  const acceptsAudio = node.kind === 'tts-generation' && isTtsParams(node.params)
   useEffect(() => observeVisibility(frame.current, setVisible, { rootMargin: '160px' }), [])
   useEffect(() => { onSize(node.id, 360, 180); updateInternals(node.id) }, [node.id, onSize, updateInternals, acceptsAudio])
   useEffect(() => { if (!visible && playing) onStop(node.id) }, [visible, playing, node.id, onStop])

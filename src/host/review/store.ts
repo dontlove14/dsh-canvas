@@ -237,7 +237,7 @@ export class ReviewStore {
     }
     return result
   }
-  async inheritApprovals(jobs: ReviewJob[], canvasId: string, asset: Asset, locator: ObjectLocator): Promise<void> {
+  async inheritApprovals(jobs: ReviewJob[], canvasId: string, asset: Asset, locator: ObjectLocator, beforeCommit?: () => void): Promise<void> {
     await this.serial(async () => {
       for (const frozen of jobs) {
         const profile = await this.profile(frozen.provider)
@@ -249,6 +249,7 @@ export class ReviewStore {
           name: `review-${frozen.id}`, groupKey: `copy:${frozen.id}`, status: 'active', stage: '审核通过',
           issued: true, due: 0, polls: 0, errors: 0, errorCode: undefined, errorMessage: undefined,
           createdAt: now, updatedAt: now }
+        beforeCommit?.()
         await this.saveJob(job)
       }
     })

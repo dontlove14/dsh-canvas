@@ -20,7 +20,9 @@ export function independentCreateBatches(batch: ExecutionBatch, graph: CanvasGra
     // Stable task IDs keep the parent batch and exact command identities separate.
     const digest = hash({ batchId: batch.operationId, independentCreates: index })
     const operationId = `${digest.slice(0, 8)}-${digest.slice(8, 12)}-4${digest.slice(13, 16)}-a${digest.slice(17, 20)}-${digest.slice(20, 32)}`
-    return { ...batch, operationId, commands: batch.commands.filter((_, at) => at % count === index) }
+    const commands = batch.commands.filter((_, at) => at % count === index)
+    return { ...batch, operationId, commands,
+      task: `本实例只执行原批次 ${batch.operationId} 的 ${commands.length} 项：${commands.map((c) => c.input.operationId).join('、')}。仅按自己的 commands 核回执与缺口，不检查其他实例。` }
   })
 }
 export function executionResources(commands: ExecutionCommand[], graph: CanvasGraph): Resources {
@@ -35,7 +37,7 @@ export function executionResources(commands: ExecutionCommand[], graph: CanvasGr
   }
   for (const command of commands) {
     const input = command.input
-    if (command.tool === 'canvas_import_attachment' || command.tool === 'canvas_generate') write.add('*')
+    if (command.tool === 'canvas_import_attachment' || command.tool === 'canvas_import_media' || command.tool === 'canvas_generate') write.add('*')
     if ('nodeId' in input) { write.add(`node:${input.nodeId}`); upstream(input.nodeId) }
     if ('target' in input) { write.add(`node:${input.target}`); upstream(input.target); upstream(input.source); read.add(`asset:${input.assetId}`) }
     if (command.tool === 'canvas_create_node') {
@@ -114,6 +116,7 @@ export async function executionGroup<T extends { operationId: string; dependsOn:
         results.set(task.operationId, { taskId: task.operationId, status: (value as { completed?: boolean })?.completed === false ? 'blocked' : 'completed', value })
       } catch (error) {
         results.set(task.operationId, { taskId: task.operationId, status: signal.aborted ? 'interrupted' : 'blocked',
+          ...(error instanceof CanvasError ? { code: error.code } : {}),
           reason: error instanceof CanvasError ? error.message : signal.aborted ? '执行已取消' : '执行未完成，请核对已保存回执' })
       }
     })()

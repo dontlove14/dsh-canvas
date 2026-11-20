@@ -1,5 +1,7 @@
 # 当前架构与执行流程
 
+0.2.170主级canvas_media_catalog只读当前owner源素材元数据，executor canvas_import_media复用MediaImports的冻结清单、独立对象和审核继承。统一commands/角色白名单、派发前只读预检、发布及提交guard、目标全图租约/CAS与原回执一起核验；网络复制不占图队列。呈现与阶段使用全部目标新nodeIds，下一批引用实际新assetIds，不扩专业源读范围或生成权限。普通手动引入恢复保持，图/DDL/历史身份不迁移，见[ADR-0125](adr/0125-scoped-agent-cross-canvas-media-import.md)。
+
 0.2.163新增shared/scenes与host/agent/scenes：assets的scenePlan、assets/review的实际sceneCoverage与宿主sceneEvidence保存在原创作独立成果，creative-scenes.json记录根/项目/画布/节点及生成意图指纹。真实成功任务原snapshot与图片hash证明父图，创建/修改/连线/交接再验；canvas_view_image向下一请求提供图片后才能保存七项覆盖。子空间全景仍21:9，缺区补图不要求先完整覆盖。原图/DDL/旧身份不迁移，详见[ADR-0118](adr/0118-parent-scene-provenance-and-panorama-coverage.md)。
 
 0.2.162保留CreativeStages独立sidecar、关键阶段final结束与原成果卡片；Preset/guard仅拦同轮推进，下一条source.kind=user输入由pre-step正常接续，不校验同意措辞、最新事件序号或修订角色/原标题。inputMessageIds仅防本轮输入重放，旧确认工具兼容返回不改状态；不自动认可或扩大模型/执行权限。canvas-artifacts仍校验原文件并打开右侧原生预览，详见[ADR-0117](adr/0117-stage-reply-boundaries-without-consent-gates.md)。

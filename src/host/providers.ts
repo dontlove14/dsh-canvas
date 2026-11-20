@@ -527,20 +527,19 @@ export class Providers {
   }
   private async submitTts(snapshot: TtsTaskSnapshot, key: string, references: Map<string, Buffer>): Promise<ProviderResult> {
     const signal = AbortSignal.any([this.signal, AbortSignal.timeout(this.options.requestTimeoutMs)])
-    const { reference_id, reference_text, speed, volume } = snapshot.params
+    const { reference_text, speed, volume } = snapshot.params
     validateTtsReferences(snapshot.params, snapshot.referenceIds.map(() => ({ kind: 'audio' })))
     const payload = { text: snapshot.prompt, prosody: { speed, volume }, format: 'mp3',
-      ...(snapshot.referenceIds.length ? { references: snapshot.referenceIds.map((id) => {
+      references: snapshot.referenceIds.map((id) => {
         const audio = references.get(id)
         if (!audio || audio.length > this.options.maxReferenceBytes || detectMedia(audio)?.kind !== 'audio')
           throw new ProviderFailure('参考音频尚未准备或超过限制', true)
         return { audio: new Uint8Array(audio), text: reference_text!.trim() }
-      }) } : reference_id ? { reference_id } : {}) }
-    const cloning = snapshot.referenceIds.length > 0
+      }) }
     const response = await this.fetch(snapshot.model.api_base, {
       method: 'POST', redirect: 'error', signal,
-      headers: { 'Content-Type': cloning ? 'application/msgpack' : 'application/json', model: FISH_TTS_MODEL, ...(key ? { Authorization: `Bearer ${key}` } : {}) },
-      body: cloning ? new Uint8Array(encode(payload)) : JSON.stringify(payload),
+      headers: { 'Content-Type': 'application/msgpack', model: FISH_TTS_MODEL, ...(key ? { Authorization: `Bearer ${key}` } : {}) },
+      body: new Uint8Array(encode(payload)),
     }, key)
     if (!response.ok) {
       throw new ProviderFailure(await providerError(response, `FishTTS 返回 HTTP ${response.status}`), response.status >= 400 && response.status < 500 && ![408, 409, 429].includes(response.status))

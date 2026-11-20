@@ -32,7 +32,7 @@ afterEach(() => {
   act(() => { for (const root of roots.splice(0)) root.unmount() })
   document.body.replaceChildren(); vi.restoreAllMocks(); vi.unstubAllGlobals()
 })
-async function setup(tts = false, history = false) {
+async function setup(tts = false, history = false, withReference = false) {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   vi.stubGlobal('IntersectionObserver', class {
     constructor(private notify: (entries: Array<{ target: Element; time: number; isIntersecting: boolean }>) => void) {}
@@ -65,6 +65,13 @@ async function setup(tts = false, history = false) {
   }
   if (history) snapshot.tasks.push({ id: crypto.randomUUID(), nodeId: nodes[0].id, workspaceId: 'w', status: 'completed',
     resultIds: [assets[2].id], createdAt: 2, updatedAt: 2 })
+  if (withReference) {
+    const source: CanvasNode = { ...nodes[0], id: crypto.randomUUID(), kind: 'audio-asset', params: null, assetId: crypto.randomUUID() }
+    snapshot.graph.nodes = [...nodes, source]
+    snapshot.assets.push({ ...assets[0], id: source.assetId!, nodeId: source.id, taskId: null })
+    snapshot.graph.edges.push({ id: crypto.randomUUID(), source: source.id, target: nodes[0].id, assetId: source.assetId! })
+    nodes[0].params = { ...defaultTtsParams(), reference_text: '参考原话' }
+  }
   const api = new CanvasApi()
   vi.spyOn(api, 'mediaUrls').mockImplementation(async (_canvas, items) => ({
     items: items.map((item) => ({ ...item, url: `https://assets.example/${item.assetId}`, expiresAt: Date.now() + 3600000 })),
@@ -127,7 +134,7 @@ describe('canvas-owned audio playback', () => {
     expect(container.querySelector('.dc-tts-editor')).toBeTruthy()
   })
   it('loads FishTTS readiness into the actual editor and refreshes it when the retained canvas becomes visible', async () => {
-    const { container, click, show, api } = await setup(true)
+    const { container, click, show, api } = await setup(true, false, true)
     click(0)
     const textBefore = container.querySelector('[role="textbox"]')!.textContent
     expect(container.querySelector('.dc-tts-configuration')!.textContent).toBe('请前往设置页面配置模型')

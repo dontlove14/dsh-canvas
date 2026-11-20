@@ -30,6 +30,13 @@ async function files(directory, optional = false) {
 }
 async function hashes(paths) { return Object.fromEntries(await Promise.all(paths.map(async (path) => [path, digest(await readFile(path))]))) }
 const pkg = JSON.parse(await readFile('package.json', 'utf8'))
+const presetPatch = await readFile('cordis.patch.yml', 'utf8')
+const presets = presetPatch.split(/    - id: preset-/).slice(1)
+assert.equal(presets.length, 8, 'Expected root and seven child presets')
+for (const preset of presets) {
+  assert.equal(preset.match(/name: '@deepseek-ai\/dsh-compaction-basic'/g)?.length, 1, 'Preset compaction engine missing')
+  assert(preset.includes('isolate:\n              compaction: true'), 'Preset compaction must stay isolated')
+}
 const agentSkills = await agentSkillIdentity('lib/agent-skills', pkg.version)
 assert.deepEqual(agentSkills, JSON.parse(await readFile('lib/agent-skills/manifest.json', 'utf8')), 'Packaged skill identity changed')
 assert.deepEqual(await agentSkillIdentity('src/host/agent/skills', pkg.version), agentSkills, 'Source/packaged skills differ')
@@ -65,6 +72,8 @@ if (process.argv[2] === 'record') {
       rootAgent: () => agent, generationModels,
       binding: () => ({ projectId: 'offline', taskId: 'offline', sourceIds: [], artifactIds: [], nodeIds: [], assetIds: [], skillNames: ['canvas-director-intent'] }) }
     const loader = new CanvasSkills(skillCtx, coordinator, 'shots'), signal = new AbortController().signal
+    assert.throws(() => new CanvasSkills(skillCtx, coordinator, 'voice'),
+      (error) => error?.code === 'AGENT_ROLE_DISABLED', 'Paused voice role must not register methods in the compiled host')
     await loader.required(agent, signal)
     assert(loader.context(agent).includes('导演意图') && !loader.context(agent).includes('<skill_content name="canvas-shot-sequence-design"'))
     const resource = await loader.resource(agent, 'canvas-shot-sequence-design', 'references/sequence-template.md', signal)
@@ -75,7 +84,7 @@ if (process.argv[2] === 'record') {
         'canvas-seedance-video-prompt', 'canvas-minimax-video-prompt', 'canvas-wan-video-prompt', 'canvas-kling-video-prompt'].sort())
     let checkedReferences = 0
     const checkedResources = new Set()
-    for (const role of ['main', 'story', 'shots', 'audio', 'review', 'assets', 'voice', 'executor']) {
+    for (const role of ['main', 'story', 'shots', 'audio', 'review', 'assets', 'executor']) {
       planningModels = []
       const roleScope = createScope(skillCtx, { role }, { parent: scopeOf(skillCtx) })
       try {
@@ -102,7 +111,7 @@ if (process.argv[2] === 'record') {
         }
       } finally { await roleScope.dispose() }
     }
-    assert.equal(checkedReferences, 66, 'All eight roles must load their allowed private, shared and matching model references from the compiled package')
+    assert.equal(checkedReferences, 64, 'All seven enabled roles must load their allowed private, shared and matching model references from the compiled package')
     assert.equal(checkedResources.size, 32, 'All 32 reviewed resource identities must be verified')
   } finally { await skillScope.dispose() }
   const dataDir = await mkdtemp(join(checkDir, 'runtime-'))

@@ -4,6 +4,8 @@ import { AutoPlacementSchema } from './presentation'
 import { StepNote } from './agent'
 import { ImagePurposeSchema } from './imageAssets'
 import { SceneRefSchema } from './scenes'
+import { PropRefSchema } from './props'
+import { MediaImportSchema } from './mediaImports'
 
 const operation = {
   operationId: IdSchema, revision: z.number().int().nonnegative(),
@@ -23,6 +25,7 @@ export const EXECUTION_SCHEMAS = {
     referenceExclusions: ReferenceExclusionsSchema.optional(),
     imagePurpose: ImagePurposeSchema.optional(),
     sceneRef: SceneRefSchema.optional(),
+    propRef: PropRefSchema.optional(),
   }).strict(),
   canvas_update_node: z.object({
     ...operation, nodeId: IdSchema, patch: z.object({
@@ -30,10 +33,15 @@ export const EXECUTION_SCHEMAS = {
       params: CanvasNodeSchema.shape.params.removeDefault().optional(), modelId: CanvasNodeSchema.shape.modelId.removeDefault().optional(),
       position: CanvasNodeSchema.shape.position.optional(), selectedResultId: CanvasNodeSchema.shape.selectedResultId.removeDefault().optional(),
     }).strict(), references, referenceExclusions: ReferenceExclusionsSchema.optional(), imagePurpose: ImagePurposeSchema.optional(), sceneRef: SceneRefSchema.optional(),
+    propRef: PropRefSchema.optional(),
   }).strict(),
   canvas_connect: z.object({ ...operation, source: IdSchema, target: IdSchema, assetId: IdSchema }).strict(),
   canvas_import_attachment: z.object({
     ...operation, attachmentId: z.string().min(1).max(200), kind: z.enum(['image', 'video', 'audio']),
+    purpose: z.string().trim().min(1).max(500),
+  }).strict(),
+  canvas_import_media: z.object({
+    ...operation, items: MediaImportSchema.shape.items, position: MediaImportSchema.shape.position,
     purpose: z.string().trim().min(1).max(500),
   }).strict(),
   canvas_generate: z.object({ ...operation, nodeId: IdSchema }).strict(),
@@ -43,6 +51,7 @@ export const ExecutionCommandSchema = z.discriminatedUnion('tool', [
   z.object({ tool: z.literal('canvas_update_node'), input: EXECUTION_SCHEMAS.canvas_update_node }).strict(),
   z.object({ tool: z.literal('canvas_connect'), input: EXECUTION_SCHEMAS.canvas_connect }).strict(),
   z.object({ tool: z.literal('canvas_import_attachment'), input: EXECUTION_SCHEMAS.canvas_import_attachment }).strict(),
+  z.object({ tool: z.literal('canvas_import_media'), input: EXECUTION_SCHEMAS.canvas_import_media }).strict(),
   z.object({ tool: z.literal('canvas_generate'), input: EXECUTION_SCHEMAS.canvas_generate }).strict(),
 ])
 export type ExecutionCommand = z.infer<typeof ExecutionCommandSchema>

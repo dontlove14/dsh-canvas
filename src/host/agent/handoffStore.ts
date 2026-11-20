@@ -32,6 +32,8 @@ export function artifactReceipt(a: CreativeArtifact & { needsReview?: boolean },
     dependencies: a.draft.dependencies.slice(0, 8), dependencyCount: a.draft.dependencies.length,
     sources: a.sources.slice(0, 8), sourceCount: a.sources.length,
     assetIds: a.draft.assetIds.slice(0, 8), assetCount: a.draft.assetIds.length,
+    ...(a.propPlan ? { propCount: a.propPlan.props.length, independentPropCount: a.propPlan.props.filter((item) => item.treatment === 'independent').length,
+      propRead: 'creative_artifact_read(propStart=0)' } : {}),
     ...(a.scenePlan ? { sceneCount: a.scenePlan.scenes.length, sceneRead: 'creative_artifact_read(sceneStart=0)' } : {}),
     ...(a.sceneCoverage ? { coverageSceneId: a.sceneCoverage.sceneId, coverageComplete: completeCoverage(a.sceneCoverage),
       sceneRead: 'creative_artifact_read(sceneStart=0)' } : {}) }

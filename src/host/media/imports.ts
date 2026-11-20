@@ -8,6 +8,7 @@ import type { ReviewJob, ReviewStore } from '../review/store'
 
 interface CopyItem { source: ObjectLocator; asset: Asset; node: CanvasNode; approvals: ReviewJob[] }
 interface CopyPlan { canvasId: string; storageId: string; items: CopyItem[]; completed: boolean }
+export interface ImportGuard { signal?: AbortSignal; guard?: () => void }
 
 /** Reuse the catalog receipt journal; graph/asset schemas and generation jobs stay unchanged. */
 export class MediaImports {
@@ -35,17 +36,40 @@ export class MediaImports {
     }
     return { items }
   }
-  copy(canvasId: string, input: MediaImportInput): Promise<MediaImportResult> {
+  /** Read-only admission shared by main dispatch and actual copying. */
+  async preflight(canvasId: string, input: Pick<MediaImportInput, 'items'>, options: ImportGuard = {}) {
+    const check = () => { options.signal?.throwIfAborted(); options.guard?.() }
+    check(); await this.accessible(canvasId)
+    const seen = new Set<string>(), candidates: ImportMediaItem[] = []
+    for (const selection of input.items) {
+      check()
+      if (selection.canvasId === canvasId) throw new CanvasError('请选择其他画布的素材')
+      const key = `${selection.canvasId}:${selection.assetId}`
+      if (seen.has(key)) throw new CanvasError('不能重复选择同一份素材')
+      seen.add(key)
+      const candidate = (await this.browse(selection.canvasId)).items.find((item) => item.asset.id === selection.assetId)
+      if (!candidate || candidate.sha256 !== selection.sha256) throw new CanvasError('选择的素材已不可用，请重新选择', 409, 'SOURCE_CHANGED')
+      if (candidate.asset.bytes > this.limit) throw new CanvasError('选择的素材超过单文件大小限制', 413)
+      const locator = await this.store.locator(selection.canvasId, selection.assetId)
+      if (locator.sha256 !== selection.sha256) throw new CanvasError('选择的素材内容发生变化', 409, 'SOURCE_CHANGED')
+      candidates.push(candidate)
+    }
+    check()
+    return candidates
+  }
+  copy(canvasId: string, input: MediaImportInput, options: ImportGuard = {}): Promise<MediaImportResult> {
     const key = `${canvasId}:${input.requestId}`, requestHash = hash({ canvasId, ...input })
     const existing = this.running.get(key)
     // Also validate concurrent uses of the same request ID against the journal.
-    if (existing) return existing.then(async () => this.execute(canvasId, input, requestHash))
-    const work = this.execute(canvasId, input, requestHash)
+    if (existing) return existing.then(async () => this.execute(canvasId, input, requestHash, options))
+    const work = this.execute(canvasId, input, requestHash, options)
     this.running.set(key, work)
     void work.finally(() => { if (this.running.get(key) === work) this.running.delete(key) }).catch(() => {})
     return work
   }
-  private async execute(canvasId: string, input: MediaImportInput, requestHash: string): Promise<MediaImportResult> {
+  private async execute(canvasId: string, input: MediaImportInput, requestHash: string, options: ImportGuard): Promise<MediaImportResult> {
+    const check = () => { options.signal?.throwIfAborted(); options.guard?.() }
+    check()
     await this.accessible(canvasId)
     let plan = await this.store.serial(async (): Promise<CopyPlan | null> => {
       const row = await this.store.db.get('SELECT * FROM catalog_mutations WHERE owner_id=? AND request_id=?', [this.store.owner, input.requestId])
@@ -54,21 +78,15 @@ export class MediaImports {
       return JSON.parse(row.result_json)
     })
     if (!plan) {
-      const items: CopyItem[] = [], seen = new Set<string>()
-      for (const selection of input.items) {
-        if (selection.canvasId === canvasId) throw new CanvasError('请选择其他画布的素材')
-        const key = `${selection.canvasId}:${selection.assetId}`
-        if (seen.has(key)) throw new CanvasError('不能重复选择同一份素材')
-        seen.add(key)
-        const candidate = (await this.browse(selection.canvasId)).items.find((item) => item.asset.id === selection.assetId)
-        if (!candidate || candidate.sha256 !== selection.sha256) throw new CanvasError('选择的素材已不可用，请重新选择', 409, 'SOURCE_CHANGED')
-        if (candidate.asset.bytes > this.limit) throw new CanvasError('选择的素材超过单文件大小限制', 413)
+      const candidates = await this.preflight(canvasId, input, options)
+      const items: CopyItem[] = []
+      for (const [index, selection] of input.items.entries()) {
+        const candidate = candidates[index]
         const source = await this.store.locator(selection.canvasId, selection.assetId)
         if (source.sha256 !== selection.sha256) throw new CanvasError('选择的素材内容发生变化', 409, 'SOURCE_CHANGED')
         const record = await this.store.storageRecord(source.providerId)
         source.credentialRef = record.readCredentialRef ?? record.credentialRef
         const asset: Asset = { ...candidate.asset, id: randomUUID(), nodeId: randomUUID(), taskId: null, createdAt: Date.now() }
-        const index = items.length
         const node: CanvasNode = { id: asset.nodeId!, kind: `${asset.kind}-asset`, title: candidate.nodeTitle,
           position: { x: input.position.x + (index % 4) * 380, y: input.position.y + Math.floor(index / 4) * 580 },
           prompt: '', modelId: null, params: null, assetId: asset.id, selectedResultId: null }
@@ -76,6 +94,7 @@ export class MediaImports {
       }
       plan = await this.store.serial(async () => {
         const next: CopyPlan = { canvasId, storageId: await this.store.currentStorageTarget(canvasId), items, completed: false }
+        check()
         await this.store.db.batch([sql('INSERT INTO catalog_mutations VALUES(?,?,?,?,?,?,?,?)',
           [this.store.owner, input.requestId, 'media-import', 'canvas', canvasId, requestHash, JSON.stringify(next), Date.now()])])
         return next
@@ -83,15 +102,19 @@ export class MediaImports {
     }
     const result: MediaImportResult = { requestId: input.requestId, nodeIds: plan.items.map((item) => item.node.id), assetIds: plan.items.map((item) => item.asset.id) }
     if (plan.completed) return result
+    if (options.guard || options.signal) await this.preflight(canvasId, input, options)
     const assets: Asset[] = []
     for (const item of plan.items) {
+      check()
       await this.accessible(canvasId)
       const asset = await this.store.publish(canvasId, item.asset, item.source,
-        { bytes: item.source.bytes, mime: item.source.mime, fileHash: item.source.sha256 }, undefined, plan.storageId, item.node.title)
+        { bytes: item.source.bytes, mime: item.source.mime, fileHash: item.source.sha256 }, options.signal, plan.storageId, item.node.title, check)
       assets.push(asset)
-      await this.reviews.inheritApprovals(item.approvals, canvasId, asset, await this.store.locator(canvasId, asset.id))
+      check()
+      await this.reviews.inheritApprovals(item.approvals, canvasId, asset, await this.store.locator(canvasId, asset.id), check)
     }
     await this.store.update(canvasId, async (state) => {
+      if (options.guard || options.signal) await this.preflight(canvasId, input, options)
       await this.accessible(canvasId)
       for (const [index, item] of plan.items.entries()) {
         if (state.graph.nodes.some((node) => node.id === item.node.id)) throw new CanvasError('引入节点身份冲突', 409, 'IMPORT_CONFLICT')
@@ -100,7 +123,7 @@ export class MediaImports {
         state.assets.push(assets[index])
       }
     }, () => [sql('UPDATE catalog_mutations SET result_json=? WHERE owner_id=? AND request_id=? AND request_hash=?',
-      [JSON.stringify({ ...plan, completed: true }), this.store.owner, input.requestId, requestHash], 'run', 1)])
+      [JSON.stringify({ ...plan, completed: true }), this.store.owner, input.requestId, requestHash], 'run', 1)], check)
     return result
   }
   async drain() { await Promise.allSettled(this.running.values()) }

@@ -147,6 +147,13 @@ export class AgentCollaboration {
     if (entry.task.state === 'dispatched') { entry.task.state = 'running'; this.append(entry, 'host', 'started', '子 Agent 已启动') }
     else this.changed(entry)
   }
+  continueTask(id: string, childId: string, title: string) {
+    const entry = this.state.records.find((r) => r.task.id === id)
+    if (!entry || this.error || this.closed || !['running', 'dispatched'].includes(entry.task.state)) return
+    entry.task.childId = childId; delete entry.task.nativeRunId
+    entry.task.state = 'dispatched'
+    this.append(entry, 'host', 'next', `继续本批工作单元：${title}`)
+  }
   receipt(childId: string, operationId: string, tool: string, result: unknown) {
     const entry = this.state.records.find((r) => r.task.childId === childId)
     if (!entry || this.error || this.closed || entry.task.receiptIds.includes(operationId)) return

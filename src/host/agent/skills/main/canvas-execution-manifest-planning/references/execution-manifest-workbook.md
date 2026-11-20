@@ -33,6 +33,8 @@ create没有自定nodeId字段；新节点ID来自实际回执。普通顺序编
 
 ## 3. 真实引用核对
 
+跨画布例：用户指定“资产画布里的角色甲旧版”。主级查真实源canvasId，再分页查出旧版具体assetId和sha256；canvas_import_media的items带这三项，purpose写“镜头角色一致性”，position固定。收到目标新nodeIds/assetIds后再编连接清单。源节点当前显示新版不改变已选旧版；同请求恢复不改hash/落点，不另起原批次，不要求选择生图模型。反例：只给源节点标题让executor挑“最新的”、直接拿源assetId连目标、因界面未显示重复导入，均不允许。
+
 ```text
 当前目标与模型/模式：
 每份source节点、真实assetId、prompt token及用途：
@@ -62,7 +64,7 @@ dependsOn只保证启动依赖，不提供未来结果模板插值；后分支�
 - 新视频有开关时默认true；明确无声才以实际nodeId或新建操作ID绑定用户依据。无音乐只去音乐。
 - 没有开关不加generateAudio；旧false任务与旧认可不迁移。
 - canvas_generate只用于本轮明确授权的FishTTS节点，allowTts不赋予其他生成权。
-- voice ID与一个参考音频互斥；参考原文和新朗读文本分开，prompt不插媒体token。
+- FishTTS必须一份真实音频及原文，不使用reference_id；参考原文和新朗读文本分开，prompt不插媒体token。voice已暂停，不派发音色查找。
 
 ## 6. 回执表与续作
 

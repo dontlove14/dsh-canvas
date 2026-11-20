@@ -27,7 +27,7 @@ export const HistoryNode = memo(function HistoryNode({ node, cards, connectedAss
   onDimensions?: (nodeId: string, assetId: string, width: number, height: number) => void
 }) {
   const audio = node.kind === 'tts-generation'
-  const acceptsInput = !audio || isTtsParams(node.params) && !node.params.reference_id.trim()
+  const acceptsInput = !audio || isTtsParams(node.params)
   const [measured, setMeasured] = useState<HistoryDimensions>(EMPTY_HISTORY_DIMENSIONS)
   const displayDimensions = dimensions ?? measured
   const size = historyFrame(cards, audio, expanded, displayDimensions)

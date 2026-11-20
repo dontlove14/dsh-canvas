@@ -201,7 +201,8 @@ export class CanvasService {
           return asset
         })
         validateTtsReferences(params, references)
-        snapshot = TtsTaskSnapshotSchema.parse({ model: service.model, prompt: node.prompt.trim(), params: { ...params, reference_id: params.reference_id.trim() }, referenceIds })
+        const { reference_id: _historicalVoiceId, ...audioParams } = params
+        snapshot = TtsTaskSnapshotSchema.parse({ model: service.model, prompt: node.prompt.trim(), params: audioParams, referenceIds })
         ttsCredentialRef = service.credentialRef
       } else {
         if (node.kind === 'tts-generation') throw new CanvasError('语音节点请使用语音生成接口')

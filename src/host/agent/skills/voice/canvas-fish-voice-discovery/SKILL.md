@@ -1,17 +1,20 @@
 ---
 name: canvas-fish-voice-discovery
-description: Find Fish voice candidates using official public evidence. Use only when an ID is missing, not for user-supplied ID verification.
+description: Organize authorized audio reference candidates for FishTTS. The stable skill name no longer enables website voice ID discovery.
 ---
-# Fish 官网候选
+# 音频参考候选
 
-输入：主级音色方向、本批任务和搜索额度。只通过fish_voice_search/fish_voice_read读取Fish公开官网；不使用非官方ID、不猜ID。
+voice 子 Agent 暂时禁用，本方法仅保留目录与历史兼容，不可派发、加载或执行新任务。
 
-用户已有ID不重新查找或要求核验。无ID时先按语言、性别感、年龄感、风格筛小量候选，逐条读取详情核对/m/后的真实ID、公开描述与适用理由。
+当前 ModelLink FishTTS 仅参考音频生成，不支持音色 ID。保留 Skill 名称兼容历史目录，fish_voice_search/fish_voice_read 不再注册或授权。
 
-候选依据网页描述，不能宣称已听过。官网样音不得下载、转发或作为合成试听；ModelLink兼容与质量必须由真实已授权TTS及用户试听确认。
+输入：主级明确获授的 nodeIds/assetIds、用途及已有真实原文。只用受限 canvas_inspect 和获授来源/成果整理音频，不访问官网、不下载样音、不猜 ID 或音频内容。
 
-交付audio-plan，content必须是JSON对象：{"candidates":[详情voice回执原字段及suitability],"limitation":"尚未试听/兼容性未核验或读取失败"}。不能交Markdown候选表；读取失败或无可用候选用candidates=[]，limitation写具体原因与主级用户指引。加载canvas-fish-voice-evidence核验。
+逐份核对真实 assetId、音频类型与用途；reference_text 只能来自用户或获授真实文本，没有原文就列缺口，不声称已听过/自动转写。候选不是已选声源，选择归主级与用户。
 
-官网不可访问或无可用ID时停止，不无限重试；交回主级，指引用户在可访问设备选音色，从/m/后复制ID发回。选择权归用户，不自动选一条来付费生成。
+保存 audio-plan，content 为 JSON：
+{"references":[{"assetId":"实际获授音频UUID","reference_text":"有来源的参考原话（未知则省略）","suitability":"用途依据"}],"limitation":"尚未试听与真实缺口"}
 
-检查候选来自本批详情回执、无猜测ID、JSON字段完整、未把搜索列表当详情证据。
+references 中每个 ID 同时记入 draft.assetIds，宿主核范围、音频类型和重复。无音频用 references=[]，说明请用户上传并补原文，不找官网 ID。加载 canvas-fish-voice-evidence 复核；不写画布、不生成、不新增权限。
+
+交付与检查：暂停期间没有新交付，历史成果仅按原文件读取；恢复前必须重新检查角色、方法、来源与宿主精确权限，不以此文件恢复运行。

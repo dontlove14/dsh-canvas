@@ -10,6 +10,8 @@ description: Prepare purpose-specific image specs with controlled references and
 
 ## 工作步骤
 
+物品图先读取获授propPlan及本批propRefs，只对treatment=independent的实际propId写规格；主级须已复核必要性和去向。普通一两次物品进视频提示词，普通陈设随场景，不写多视图/独立静态prompt、不索要参考图。重复按不同生成片段，不把同段切镜算复用；标志性、关键剧情或用户指定例外须有实际依据。每份物品图交propRef{artifactId,propId}、imagePurpose=prop-multiview；无筛选/未入选/未决退回主级处理真实缺口，不改other或临时新增身份绕过。入选但已有可用真实素材优先复用，不自动重生成；正常人物与场景规格不因没有物品筛选而阻塞。
+
 场景执行规格必须指向assets实际保存scenePlan的artifactId和场景sceneId，用sceneRef与imagePurpose共同交接。root先准备父图节点，用户点击出图后才派生contained卧室/楼内房间及detail局部；全景子房间仍21:9，不能为了连父图改成scene-detail。普通派生提供parentAssetIds和parentCoverageId，父图必须是本计划对应场景实际成功任务的原结果，覆盖检查七项全covered；待生成节点、逻辑名、另一房间图或当前最新输出不能代替。parentAssetIds与覆盖回执图片集一致，每份references和{{asset:实际UUID}}同次保存、写明空间/材质/光态控制范围。模型必须真正支持图片参考且容纳完整父图集，不能只满足超宽比例。
 
 顶部/底部等缺区先在计划声明coverage-supplement条目，parentId指向原全景，使用真实父图准备精确补图；该补图不要求父级已完整覆盖，避免循环阻塞。用户点击生成补图后，专业实际看父图和补图、保存新覆盖回执，才准备普通子场景。补图保持观察方向、相邻锚点、尺度和光向，不自动裁切或重提原任务。不能通过标root/other把计划中的子场景拆成独立文生图。

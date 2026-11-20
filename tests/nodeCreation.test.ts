@@ -29,7 +29,7 @@ describe('creation policy shared by the dock and both canvas menus', () => {
       const second = createCanvasNode(first.graph, entry.kind, point, f.env)
       expect(first.node.position).toEqual(point); expect(second.node.title).toMatch(/ 2$/)
       expect(first.graph.edges).toBe(f.graph.edges); expect(first.node.prompt).toBe('')
-      if (entry.kind === 'tts-generation') expect(first.node.params).toEqual({ type: 'tts', reference_id: '', speed: 1, volume: 0 })
+      if (entry.kind === 'tts-generation') expect(first.node.params).toEqual({ type: 'tts', speed: 1, volume: 0 })
     }
   })
   it('adds node and fixed-asset edge atomically, leaving the input unchanged', () => {
@@ -57,7 +57,7 @@ describe('creation policy shared by the dock and both canvas menus', () => {
     const next = createCanvasNode(f.graph, 'tts-generation', { x: 10, y: 20 }, f.env, f.reference)
     expect(next.node.modelId).toBeNull()
     expect(next.graph.edges[0]).toMatchObject({ source: f.source.id, assetId: f.asset.id, target: next.node.id })
-    expect(next.node.params).toEqual({ type: 'tts', reference_id: '', speed: 1, volume: 0 })
+    expect(next.node.params).toEqual({ type: 'tts', speed: 1, volume: 0 })
     expect(f.graph.edges).toEqual([])
   })
   it('retains direct-wire duplicate, cycle, MIME and reference-count protection', () => {

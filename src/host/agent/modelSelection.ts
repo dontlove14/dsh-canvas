@@ -80,6 +80,8 @@ export class AgentModelSelection {
     }
   }
   clear(agent: Agent) { this.approved.delete(agent); this.pending.delete(agent); this.imageUses.delete(agent) }
+  /** Control epochs revoke writes and unanswered questions, not an already confirmed model. */
+  suspend(agent: Agent) { this.pending.delete(agent) }
   reuse(agent: Agent, kind: GenerationModelKind, purposes: ImagePurpose[] = []) {
     const choice = this.current(agent, kind)
     if (!choice || !imageModelSupports(this.require(agent, kind, choice.modelId), purposes)) return null
@@ -114,6 +116,10 @@ export class AgentModelSelection {
     if (purpose === 'scene-detail' && references && !references.some((ref) => ref.kind === 'image'))
       throw new CanvasError('场景细节必须连接真实全景图片参考并使用对应 @ 标签', 409, 'AGENT_IMAGE_REFERENCE_REQUIRED')
     return node
+  }
+  /** The read-only remembered purpose prevents omitting it to bypass asset prerequisites. */
+  imagePurpose(agent: Agent, canvasId: string, nodeId: string) {
+    return this.imageUses.get(agent)?.get(`${canvasId}:${nodeId}`)
   }
   /** Record only after commit; a later choice change must not turn a committed write into a failure. */
   rememberImage(agent: Agent, canvasId: string, nodeId: string, purpose?: ImagePurpose) {

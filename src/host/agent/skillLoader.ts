@@ -15,6 +15,7 @@ export class CanvasSkills {
   private states = new WeakMap<Agent, { key: string; loaded: Map<string, SkillDefinition> }>()
   private readonly provider: string
   constructor(private ctx: Context, private coordinator: CanvasAgentCoordinator, readonly role: AgentRole) {
+    if (capabilities(role).disabled) throw new CanvasError('音色查找子 Agent 已暂停', 403, 'AGENT_ROLE_DISABLED')
     this.provider = `dsh-canvas/${SKILL_VERSION}/${role}`
     for (const name of capabilities(role).skills) {
       const skill = PACKAGED_SKILLS.get(name)

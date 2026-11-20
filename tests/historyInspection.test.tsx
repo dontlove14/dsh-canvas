@@ -61,7 +61,7 @@ async function setup(kind: 'image' | 'video' | 'audio' = 'image', missingModel =
   const refs = [crypto.randomUUID(), crypto.randomUUID()]
   const inputs: AnyTaskSnapshot[] = tasks.map((_task, index) => kind === 'audio' ? {
     model: { id: crypto.randomUUID(), kind: 'audio', name: 'FishTTS', model_id: 'fish-tts', protocol: 'fish-tts', api_base: FISH_TTS_ENDPOINT },
-    prompt: `(happy) 语音提交${index}`, params: { type: 'tts', reference_id: `voice-${index}`, speed: 1 + index * .2, volume: index }, referenceIds: [],
+    prompt: `(happy) 语音提交${index}`, params: { type: 'tts', reference_id: `voice-${index}`, reference_text: '参考音频的实际原文', speed: 1 + index * .2, volume: index }, referenceIds: [],
   } : { model: kind === 'image' ? { ...BUILTIN_MODELS[0], name: index ? '最近模型' : '历史模型' } :
     { id: model.id, kind: 'video', model_id: model.model_id, name: model.name, api_base: model.api_base, protocol: 'openai-video' },
     prompt: `提示词提交${index} [参考图1]`, params: { size: kind === 'image' ? index ? '1280x720' : '1024x1024' : index ? '720x1280' : '1280x720', n: 1,
@@ -74,6 +74,13 @@ async function setup(kind: 'image' | 'video' | 'audio' = 'image', missingModel =
   } } as TaskDetail))
   let state: CanvasSnapshot = { version: 1, workspaceId: 'w', graphRevision: 1, graph: { ...emptyGraph(), nodes: [node] },
     assets, tasks, updatedAt: 1, commitHash: 'a'.repeat(64), hashes: { nodes: {}, edges: {}, viewport: '' } }
+  if (kind === 'audio') {
+    const reference = { ...assets[0], id: crypto.randomUUID(), taskId: null, nodeId: crypto.randomUUID(), filename: '参考音频.wav' }
+    const source: CanvasNode = { ...node, id: reference.nodeId, kind: 'audio-asset', params: null, prompt: '', assetId: reference.id }
+    state.graph.nodes.push(source); state.assets.push(reference)
+    state.graph.edges.push({ id: crypto.randomUUID(), source: source.id, target: node.id, assetId: reference.id })
+  }
+  const originalEdges = [...state.graph.edges]
   const api = new CanvasApi()
   vi.spyOn(api, 'state').mockImplementation(async () => state)
   vi.spyOn(api, 'models').mockResolvedValue(missingModel ? [] : [model])
@@ -106,7 +113,7 @@ async function setup(kind: 'image' | 'video' | 'audio' = 'image', missingModel =
   await click(card(1))
   await click(container.querySelector('[title="保存画布"]')!)
   await click(container.querySelector('[title="展开提交记录"]')!)
-  return { api, container, tasks, node, assets, inputs, details, refs, card, click, show, save, submit, upload, action, getState: () => state }
+  return { api, container, tasks, node, assets, inputs, details, refs, originalEdges, card, click, show, save, submit, upload, action, getState: () => state }
 }
 
 describe('historical generation inspection', () => {
@@ -135,7 +142,7 @@ describe('historical generation inspection', () => {
       expect(f.submit).not.toHaveBeenCalled(); expect(f.upload).not.toHaveBeenCalled(); expect(f.action).not.toHaveBeenCalled()
     }
     expect(f.api.taskDetail).toHaveBeenCalledTimes(2)
-    expect(f.container.querySelectorAll('.react-flow__handle.source')).toHaveLength(2)
+    expect(f.container.querySelectorAll('.dc-history-node .react-flow__handle.source')).toHaveLength(2)
   })
   it('ignores a late response after another card is selected and after the canvas is hidden', async () => {
     const f = await setup()
@@ -173,7 +180,7 @@ describe('historical generation inspection', () => {
     const saved = f.getState().graph.nodes[0]
     expect(saved.prompt).toBe('修改后的新提示词')
     expect(saved.params).toEqual(f.inputs[1].params)
-    expect(f.getState().graph.edges).toEqual([])
+    expect(f.getState().graph.edges).toEqual(f.originalEdges)
     expect(f.save.mock.calls[0][1].nodes[0].value.prompt).toBe(expected)
     await f.click(f.container.querySelector('[title="展开提交记录"]')!)
     expect(f.container.querySelectorAll('.dc-history-card')).toHaveLength(3)

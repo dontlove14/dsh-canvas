@@ -77,6 +77,7 @@ export function installCreativeTools(deps: CreativeToolsContext) {
       const page = await coordinator.creative.page(p.id, sourceId, start, length, exec.signal)
       admission(exec)
       coordinator.creative.recordRead(p.id, coordinator.binding(exec.agent).taskId, page.citation)
+      coordinator.recordRead(exec.agent, page.citation)
       await coordinator.creative.persist(); admission(exec); return page
     })
   }
@@ -94,7 +95,8 @@ export function installCreativeTools(deps: CreativeToolsContext) {
     artifactId: z.string().uuid(), start: z.number().int().nonnegative().default(0),
     length: z.number().int().min(1).max(2000).default(2000), metadataCursor: z.number().int().nonnegative().default(0),
     sceneStart: z.number().int().nonnegative().optional(),
-  }).strict(), async ({ artifactId, start, length, metadataCursor, sceneStart }, exec) => {
+    propStart: z.number().int().nonnegative().optional(),
+  }).strict().refine((args) => args.sceneStart === undefined || args.propStart === undefined, '一次读取一种结构化计划'), async ({ artifactId, start, length, metadataCursor, sceneStart, propStart }, exec) => {
     const p = await project(exec); scope(exec, 'artifactIds', artifactId)
     const artifact = coordinator.creative.artifact(p.id, artifactId)
     await workspace.verify(coordinator.rootAgent(exec.agent), artifact.file, exec.signal); admission(exec)
@@ -105,6 +107,10 @@ export function installCreativeTools(deps: CreativeToolsContext) {
       const metadata = { artifactId, file: artifact.file }
       return { ...metadata, scenePage: textPage(content, sceneStart, length, Math.max(128, HANDOFF_BYTES - Buffer.byteLength(JSON.stringify(metadata)) - 300)) }
     }
+    if (propStart !== undefined) {
+      const content = JSON.stringify({ propPlan: artifact.propPlan }), metadata = { artifactId, file: artifact.file }
+      return { ...metadata, propPage: textPage(content, propStart, length, Math.max(128, HANDOFF_BYTES - Buffer.byteLength(JSON.stringify(metadata)) - 300)) }
+    }
     const cursor = metadataCursor
     const value = { artifact: { ...metadata, dependencies: artifact.draft.dependencies.slice(cursor, cursor + 8),
       sources: artifact.sources.slice(cursor, cursor + 8), assetIds: artifact.draft.assetIds.slice(cursor, cursor + 8) },
@@ -113,19 +119,31 @@ export function installCreativeTools(deps: CreativeToolsContext) {
     return { ...value, page: textPage(artifact.draft.content, start, length, Math.max(128, HANDOFF_BYTES - Buffer.byteLength(JSON.stringify(value)) - 300)) }
   })
   if (role !== 'main' && role !== 'executor') {
-    tool('creative_artifact_save', '保存本批分段专业成果与原文引用。assets的asset-spec用scenePlan声明最少父子层级；assets/review的review用sceneCoverage逐项核四周、顶底、接缝和隐藏区，须先canvas_view_image获本批原图且进入下一模型请求，宿主添加sha256证据。父图先成功出图并完整覆盖后才派生普通子场景；覆盖不是用户认可。依赖/素材须本批获授，自动保存原Markdown。', z.object({
+    tool('creative_artifact_save', '保存本批分段专业成果与原文引用。assets的asset-spec先用propPlan筛选物品必要性：普通一两次交分镜/陈设，独立项须跨片段复用或有标志/剧情/用户指定依据；仅independent进入物品生图。scenePlan声明最少父子层级；assets/review的review用sceneCoverage核四周、顶底、接缝，先看本批原图并进入下一请求，宿主添加sha256证据。父图成功且完整覆盖才派生普通子场景；专业判断不是用户认可。依赖/素材须本批获授，自动保存原Markdown。', z.object({
       artifactId: z.string().uuid(), ...ArtifactInputSchema.shape,
     }).strict(), async (args, exec) => coordinator.serial(async () => {
       const p = await project(exec), binding = coordinator.binding(exec.agent)
       const policy = capabilities(role).sceneArtifacts ?? []
+      if (args.propPlan && (!capabilities(role).propArtifacts?.includes('plan') || args.draft.kind !== 'asset-spec'))
+        throw new CanvasError('物品筛选计划仅assets保存asset-spec，不扩大其他角色权限', 403, 'CREATIVE_SCOPE')
       if ((args.scenePlan && (!policy.includes('plan') || args.draft.kind !== 'asset-spec')) ||
         (args.sceneCoverage && (!policy.includes('coverage') || args.draft.kind !== 'review')) || (args.scenePlan && args.sceneCoverage))
         throw new CanvasError('结构化场景计划由assets保存asset-spec；实际覆盖检查仅assets/review保存review', 403, 'CREATIVE_SCOPE')
       for (const range of args.sources) scope(exec, 'sourceIds', range.sourceId)
-      const readRanges = coordinator.creative.run(p.id, binding.taskId)?.readRanges ?? []
+      const readRanges = coordinator.readRanges(exec.agent)
       for (const range of args.sources) if (!readRanges.some((read) => read.sourceId === range.sourceId && read.start <= range.start && read.end >= range.end))
         throw new CanvasError('成果不能引用本批次未读取的原文范围', 403, 'SOURCE_UNREAD')
       for (const id of args.draft.dependencies) scope(exec, 'artifactIds', id)
+      for (const prop of args.propPlan?.props ?? []) {
+        if (prop.basis.kind === 'source' && !args.sources.some((range) => range.sourceId === prop.basis.sourceId))
+          throw new CanvasError('物品筛选依据须在本批实际读取的原文引用中', 403, 'SOURCE_UNREAD')
+        if (prop.basis.kind === 'artifact') {
+          if (!args.draft.dependencies.includes(prop.basis.artifactId!)) throw new CanvasError('物品筛选依据须记录获授成果依赖', 403, 'CREATIVE_SCOPE')
+          await workspace.verify(coordinator.rootAgent(exec.agent), coordinator.creative.artifact(p.id, prop.basis.artifactId!).file, exec.signal)
+        }
+        if (prop.basis.kind === 'user' && !latestStageUser(coordinator.rootAgent(exec.agent))?.text.includes(prop.basis.description))
+          throw new CanvasError('用户指定物品须引用最新真实用户原话，不能由Agent自述代替', 403, 'CREATIVE_STAGE_USER_EVIDENCE')
+      }
       for (const scene of args.scenePlan?.scenes ?? []) {
         if (scene.layoutBasis.kind === 'source' && !args.sources.some((range) => range.sourceId === scene.layoutBasis.sourceId))
           throw new CanvasError('场景布局依据须在本批实际读取的原文引用中', 403, 'SOURCE_UNREAD')
@@ -142,23 +160,27 @@ export function installCreativeTools(deps: CreativeToolsContext) {
       const existing = coordinator.creative.run(p.id, binding.taskId)?.artifactOutputIds.includes(args.artifactId)
         ? coordinator.creative.artifact(p.id, args.artifactId) : undefined
       if (existing) {
-        if (JSON.stringify({ draft: existing.draft, sources: existing.sources, scenePlan: existing.scenePlan, sceneCoverage: existing.sceneCoverage }) !==
-          JSON.stringify({ draft: args.draft, sources: args.sources, scenePlan: args.scenePlan, sceneCoverage: args.sceneCoverage })) throw new CanvasError('成果 ID 已用于其他内容', 409, 'REQUEST_REUSED')
+        if (JSON.stringify({ draft: existing.draft, sources: existing.sources, scenePlan: existing.scenePlan, sceneCoverage: existing.sceneCoverage, propPlan: existing.propPlan }) !==
+          JSON.stringify({ draft: args.draft, sources: args.sources, scenePlan: args.scenePlan, sceneCoverage: args.sceneCoverage, propPlan: args.propPlan })) throw new CanvasError('成果 ID 已用于其他内容', 409, 'REQUEST_REUSED')
         await workspace.verify(coordinator.rootAgent(exec.agent), existing.file, exec.signal); return { artifact: artifactReceipt(existing) }
       }
       if (args.artifactId === binding.taskId) throw new CanvasError('批次 taskId 不能作为新成果 artifactId；请使用独立 UUID 保存成果', 409, 'ARTIFACT_ID_IS_TASK')
-      if (role === 'voice') validateVoiceDraft(coordinator, binding.taskId, args.draft)
+      if (role === 'voice') {
+        const control = coordinator.session(coordinator.rootAgent(exec.agent).id).canvas
+        validateVoiceDraft(args.draft, control ? coordinator.canvas.store.state(control.canvasId).assets : [])
+      }
       const control = coordinator.session(coordinator.rootAgent(exec.agent).id).canvas
       const sceneEvidence = args.sceneCoverage && control ? await coordinator.scenes.coverage(coordinator.rootAgent(exec.agent), exec.agent,
         p.id, control.canvasId, binding.taskId, args.sceneCoverage, workspace, exec.signal) : undefined
       if (args.sceneCoverage && !sceneEvidence) throw new CanvasError('实际覆盖检查需要获授画布', 403, 'CREATIVE_SCOPE')
       for (const range of args.sources) if (range.end > coordinator.creative.source(p.id, range.sourceId).length) throw new CanvasError('引用超出原文', 400, 'SOURCE_RANGE')
       const structured = args.scenePlan || args.sceneCoverage ? `\n\n场景结构与实际检查：\n\n\`\`\`json\n${JSON.stringify({ scenePlan: args.scenePlan, sceneCoverage: args.sceneCoverage, sceneEvidence }, null, 2)}\n\`\`\`\n${args.sceneCoverage ? `覆盖状态：${completeCoverage(args.sceneCoverage) ? '七项已检查覆盖，专业结论不等于用户认可' : '有缺区或未知，须检查/补图后再派生'}。21:9与720°均不保证标准球面投影。\n` : ''}` : ''
-      const file = await document(exec, args.artifactId, args.draft.title, `# ${args.draft.title}\n\n${args.draft.content}${structured}\n\n来源：${JSON.stringify(args.sources)}\n依赖：${args.draft.dependencies.join(', ')}\n状态：专业草稿，待用户认可。\n`, '其他')
+      const props = args.propPlan ? `\n\n物品必要性筛选：\n\n\`\`\`json\n${JSON.stringify(args.propPlan, null, 2)}\n\`\`\`\n普通物品交分镜描述或场景陈设；仅independent进入资产生图，筛选是专业草稿，不等于用户认可。\n` : ''
+      const file = await document(exec, args.artifactId, args.draft.title, `# ${args.draft.title}\n\n${args.draft.content}${structured}${props}\n\n来源：${JSON.stringify(args.sources)}\n依赖：${args.draft.dependencies.join(', ')}\n状态：专业草稿，待用户认可。\n`, '其他')
       if (args.sceneCoverage && control && JSON.stringify(sceneEvidence) !== JSON.stringify(await coordinator.scenes.coverage(
         coordinator.rootAgent(exec.agent), exec.agent, p.id, control.canvasId, binding.taskId, args.sceneCoverage, workspace, exec.signal)))
         throw new CanvasError('保存期间场景图片已变化，请重新检查', 409, 'AGENT_SCENE_COVERAGE_STALE')
-      const artifact = coordinator.creative.saveArtifact({ draft: args.draft, sources: args.sources, scenePlan: args.scenePlan, sceneCoverage: args.sceneCoverage, sceneEvidence, id: args.artifactId, projectId: p.id, taskId: binding.taskId,
+      const artifact = coordinator.creative.saveArtifact({ draft: args.draft, sources: args.sources, scenePlan: args.scenePlan, sceneCoverage: args.sceneCoverage, propPlan: args.propPlan, sceneEvidence, id: args.artifactId, projectId: p.id, taskId: binding.taskId,
         author: exec.agent.id, createdAt: Date.now(), version: 1, status: 'draft', file })
       await coordinator.creative.persist(); admission(exec)
       const root = coordinator.rootAgent(exec.agent), stage = coordinator.stages.current(root.id)

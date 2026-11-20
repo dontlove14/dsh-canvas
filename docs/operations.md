@@ -1,5 +1,19 @@
 # 运行、配置与排障指南
 
+0.2.171按用户与供应商对接结论停用FishTTS reference_id。上传一份参考音频并连到语音节点左侧，填写音频真实原文和新朗读文字；语速/音量与配置入口保持。无音频/原文不能生成，节点不再输入ID；旧ID仅历史保留，接音频后新提交不带ID。voice音色查找暂时禁用，工具目录不提供新派发，宿主拒绝绑定/启动，历史预设身份保留且请求拦截；主级协调音频，audio规格。沿web3080 check、双构建、同包安装、正常重启和原数据/历史核验，170包保留至171成功；不重试旧失败任务。见[ADR-0126](adr/0126-fishtts-audio-reference-only.md)，手验571–575。以下旧版本ID说明仅历史记录。
+
+0.2.170主级canvas_media_catalog按源真实ID只读分页元数据，不切换源图；executor canvas_import_media精确复制items到当前目标。派发前核owner、ready/hash、限额/重复/异图；复制中和提交前核epoch/取消/目标修订，网络不占图队列。完成使用目标新nodeIds/assetIds，部分准备与丢失回执沿原请求核对，不新起旧批或重送审；纯复制不选生成模型。沿web3080 check、双构建、同包安装、正常重启及加载/原数据核验，169回退包保留至170成功。见[ADR-0125](adr/0125-scoped-agent-cross-canvas-media-import.md)，手验566–570。
+
+0.2.169主级开放owner目录分页查询、新建/按真实ID打开切换、受控画布改名与归档，删除禁用；文件夹只读，节点仍精确executor。切换同根自动释放旧图、epoch递增、旧子级撤权并清模型/无声，不取消主级；另根busy及真实新用户消息恢复条件保持。创建前核原控制和signal，原operationId回执先查；deferred只解释为界面延迟，control.mode=agent才是接管证据，不重建同名或后缀空图。沿web3080 check、双构建、安装及加载核验；升级期间用户实际操作按原ID/真实mutation和任务生命周期核对，不回滚用户变更，167回退包保留至169完整成功。见[ADR-0124](adr/0124-main-canvas-cru-and-safe-switching.md)，手验561–565。
+
+0.2.168物品先用propPlan筛必要性，仅assets保存asset-spec；主级propStart分页复核，再将independent且确需新图的条目纳入新节点目标。普通一两次物品交分镜、陈设随场景，未入选无图不阻塞视频；同段切镜不凑复用次数，标志/剧情/用户指定有据例外。正式assets prop-multiview须propRefs；节点create/创作update须propRef及精确artifactIds，主级预检和真实写入核计划/条目/原文件/授权，普通编辑不受阻。缺前置先补真实专业判断，不改other或重派旧批。creative-projects.json仅新增可选propPlan，原停机备份及两库/原生历史核验保持，旧记录/图/DDL不迁移。沿web3080 check、双构建、同包安装/正常重启及加载核验，167保留至168成功；用户手验556–560。见[ADR-0123](adr/0123-prop-necessity-selection-before-asset-generation.md)。
+
+0.2.167阶段目标与子批次分开：主级canvas_stage start声明goal/deliverables，record绑定本阶段实际卡片itemIds；分批/换角色/专业复核/部分节点继续工作，不逐批等待“继续”。全部必交齐全、活动为零且原文件/当前节点可核才finish completed；needs-user/blocked/paused保留真实原因和remaining，旧批次不重派。准备全部节点后一次canvas_handoff_generation，实际父图/覆盖/认可及原生成权限不绕过。creative-stages.json可选plan/bindings/boundary及operation.finished纳入原停机备份，旧记录/原卡片身份不迁移；重启不续派，新消息可继续未完成目标。沿web3080原check、双构建、48路由、同包安装/正常重启及加载/原数据核验，166保留至167成功。见[ADR-0122](adr/0122-goal-based-stages-and-continuous-internal-work.md)，手验551–555。
+
+0.2.166将同会话同画布的模型确认与控制epoch分开：人工接管/生成交接保留有效选型和图片用途，待答问题及无声依据撤销，旧子级写授权不能复用。恢复后主级先inspect读实际状态；缺模型由主级select_model处理。新执行批次先核原回执，再预检模型/用途/参数/引用/修订，通过后才保存started及派发；预检失败可补前置后沿同清单提交，真正已启动批次仍只读原回执。子级inspect读取modelPlanValid，不更新旧计划/恢复撤权。零成果失败不触发空阶段卡；实际部分成果仍展示并结束。保留原图、DDL、任务/成果身份；换画布/卸载/型号能力变化仍失效。沿web/3080完整check、双构建、同包安装与加载/原数据核验，165保留至166成功。见[ADR-0121](adr/0121-model-confirmation-lifetime-and-dispatch-preflight.md)，手验546–550。
+
+0.2.165为七类子预设启用与主级相同的隔离压缩；推理强度在派发和每次请求随根最新选择同步，已发请求下一调用生效。专业workUnits最多12单元，同批有界续接最多2次，连续2次无新保存或错误/无效格式/取消停止；executor不自动重放commands。creative-projects.json的可选execution纳入原停机备份，重启running标interrupted不续派，旧批次回放仅原回执。排查核execution.attempts的stopReason/code和真实成果，不把max-tokens认作窗口已满，不恢复隐藏推理；最终blocked只新批续作核实缺口。沿web/3080完整check、双构建、48路由、同包安装与加载/原数据核验，164保留至165成功。见[ADR-0120](adr/0120-child-compaction-work-units-and-reasoning-sync.md)；用户手验541–545。
+
 0.2.164只统一省略canvasId与本批正确受控ID，回执保持原commands输入；不同画布与其余创作字段仍严格拒绝。新批次启动执行Agent前预检sceneRef、用途、计划/覆盖授权与真实父图；错误附命令序号/原ID/错误码及实际缺区，补图节点不循环阻塞。执行回执的failures提供宿主实际拒绝码，不能只信summary认定全部参数合规；先补真实缺口，不换ID或删场景字段反复探路。旧批次/成果/画布不自动修补或重派，五种工具及原角色权限保持。沿web/3080完整check、双构建、48路由及同包安装核验，163包保留至164加载成功；用户手验538–540。见[ADR-0119](adr/0119-execution-admission-and-scene-preflight.md)。
 
 0.2.163场景父子派生以scenePlan、真实成功父图和七项sceneCoverage为依据；creative-scenes.json新增独立意图记录，必须随creative-projects.json及原成果一起停机备份。记录损坏恢复有效备份，不删除数据来解除校验；缺父图/覆盖先完成原图或精确补区，不重派旧任务。37份既有Skill更新场景方法及精确授权，实例上图片/视频仍用户点击；沿web/3080完成check、双构建、48路由与同包安装核验，162包保留至163成功，用户手验531–537。见[ADR-0118](adr/0118-parent-scene-provenance-and-panorama-coverage.md)。
@@ -97,7 +111,7 @@
 
 0.2.115新增私有`creative-projects.json`和`creative-sources/`，随现有dataDir/profile一起备份；保留旧agent-ledger、两库、对象存储、模型、凭据和任务身份。新创作sidecar不改变CanvasGraph/DDL。重启把running批次转interrupted，已有成果/读取范围保留，不自动启动子Agent或重提任务；通过creative_project核对并按新批次续作。SOURCE_STALE/CREATIVE_STATE_INVALID需恢复备份或核对资料，不能清空整个dataDir。原文快照与工作区成果不自动清理，容量满时先备份整理。
 
-文档类型：操作指南；负责人：项目维护者；最近核对：2026-11-16。复核周期和触发条件见[文档导航](index.md)。
+文档类型：操作指南；负责人：项目维护者；最近核对：2026-11-19。复核周期和触发条件见[文档导航](index.md)。
 
 0.2.114刷新3080后，插件项目首页左上角使用用户提供的鲸鱼Logo。资源裁掉大面积透明留白、清理极淡杂点并保留半透明边缘，以透明PNG随客户端打包；首页标识无底色和边框，适配明暗主题及窄侧栏。沿web / 3080同包更新，113保留至114安装 / 加载 / 原数据核验成功；手验409。
 
@@ -291,7 +305,7 @@ RAM授权限于所用Bucket / 前缀内的读、写、复制及探测对象删�
 
 0.2.38起1K补齐16:9 / 9:16 / 21:9，超宽标签由7:3改为21:9；1K宽屏长边为1280或1344，按钮悬停可看实际宽高。2K / 4K尺寸保持；若仍缺少比例，核对3080实际客户端版本并刷新，不能用旧5173实例判断安装内容。
 
-TTS也通过“配置模型”选择FishTTS / Model Link配置独立API Key，使用固定接口地址与model: s1 Header。没有Key或清除Key后，语音节点显示“请前往设置页面配置模型”并禁用生成；读取中 / 失败同样不能提交，失败可刷新重试，输入草稿仍可编辑。保存配置或恢复画布会重新读取资格。密钥留空保留已有版本；主动清除才移除。音色ID在节点输入，默认语速1 / 音量0。配置更新不改变已接受任务；备份包含tts-settings.json及Vault版本。真实音色效果由用户联调，未知提交勿盲目重生成。
+TTS也通过“配置模型”选择FishTTS / Model Link配置独立API Key，使用固定接口地址与model: s1 Header。没有Key或清除Key后，语音节点显示“请前往设置页面配置模型”并禁用生成；读取中 / 失败同样不能提交，失败可刷新重试，输入草稿仍可编辑。保存配置或恢复画布会重新读取资格。密钥留空保留已有版本；主动清除才移除。节点必须连接一份音频并填写真实原文与新朗读文字，默认语速1 / 音量0。配置更新不改变已接受任务；备份包含tts-settings.json及Vault版本。真实音色效果由用户联调，未知提交勿盲目重生成。
 
 ## 日常开发自动交付
 

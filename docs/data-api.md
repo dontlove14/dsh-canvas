@@ -1,5 +1,16 @@
 # 数据与 HTTP 接口参考
 
+0.2.171的[FishTTS契约](adr/0126-fishtts-audio-reference-only.md)替代下方旧ID规则：TtsParams为type=tts、reference_text（真实参考原文）、speed、volume；reference_id仅可选历史字段且无默认值，新快照省略。tts-generate必须恰好一份实际音频，零份/多份/错误类型/缺原文在创建任务前400拒绝。图草稿可无音频/原文，旧ID不阻止接音频；不迁移图或历史快照。供应商只发MessagePack references，不发ID。新canvas_specialist role仅story/assets/shots/audio/review，voice已暂停，直接prepareChild/bind为403 AGENT_ROLE_DISABLED，预设无业务工具/Skill注入并阻断请求；历史role/ID/文件保留。主级协调参考，audio规格，原精确allowTts/数量授权与播放器保持。
+
+0.2.170新增受宿主身份约束的 Agent 工具，原 HTTP import-media 与图/DDL保持。完整权限及恢复边界见[ADR-0125](adr/0125-scoped-agent-cross-canvas-media-import.md)。
+
+| 工具 | 输入 | 输出与边界 |
+| --- | --- | --- |
+| canvas_media_catalog（仅main） | canvasId：真实源ID；query/kind可选；start默认0；limit默认50，上限50 | items仅含源/节点/素材ID、标题、sha256、类型、名称、格式、bytes、尺寸/时长，total/next；当前owner未删源，不读取提示词/locator/凭据，不切画布 |
+| canvas_import_media（仅executor精确commands） | operationId、revision、可选当前目标canvasId；items：1–100份{源canvasId,assetId,sha256}；position{x,y}；purpose：1–500字符 | requestId、新nodeIds/assetIds按items顺序、purpose、referenceReady=true及原呈现信息；无生成任务/模型选择。复制前及提交核授权/epoch/CAS与来源，原冻结请求恢复，同一操作不重复插入 |
+
+最小调用：主级`canvas_media_catalog({canvasId:sourceId})`取真实assetId/hash，编制`canvas_execute({operationId:batchId,task:"引入角色参考",commands:[{tool:"canvas_import_media",input:{operationId:copyId,revision:currentRevision,items:[{canvasId:sourceId,assetId,sha256}],position:{x:30,y:70},purpose:"角色一致性参考"}}]})`。变量均须用实际ID/回执，不填占位UUID。成功后再用目标新nodeIds/assetIds构造连接清单；新批次预检失败不消费started，已启动/失败/中断批次不自动重派。SOURCE_CHANGED/REQUEST_REUSED/GRAPH_CONFLICT/AGENT_RESOURCE_CONFLICT为409，越权为403、源不可访问为404、超限为413；重复/同画布选择为400。原完成copy回执优先，不因源后来删除或回复丢失重建。
+
 0.2.142的 `canvas_execute` 增加可选 `executionMode:"auto"|"serial"`，省略按auto且不填入旧参数哈希。两个以上新鲜create、同修订且无本批references.source / placement.anchorNodeId依赖时，自动分成最多配置容量个实际实例，共享已有只读参考允许并行；单项、混合与依赖保持顺序。原字段保持，receipts按原序；自动分组增加`dispatch:{mode:"parallel",tasks:[{taskId,status,value?,reason?}]}`。原批次ID与派生子任务ID分开，旧completed / started先核验而不重派；失败保留成功回执，完成要求所有分支完成及全部实际回执。参数变化复用ID仍409 REQUEST_REUSED，旧started仍409 SPECIALIST_INCOMPLETE。例：`canvas_execute({operationId,task:"准备十个独立镜头",commands:preparedCreates})`；用户要求逐个时加`executionMode:"serial"`。详见[ADR-0102](adr/0102-independent-create-default-dispatch-and-small-cursors.md)。
 
 `canvas_execute_parallel({operationId,tasks,note?})`继续按传入tasks派发，不自动再拆分：tasks为2–16项ExecutionBatch加`dependsOn:UUID[]`（默认空、最多16），任务组JSON≤512000字符，每批≤256000字符且1–100个命令。组、任务及命令operationId分别保持独立；任务ID、跨任务命令ID不得重复，前置ID必须在组内且无环。返回`{completed,tasks:[{taskId,status,value?,reason?}]}`，status为completed/blocked/interrupted；value为原单批实际回执。普通编辑在相关资源不变时由宿主重基当前修订，同组任务沿用主级读取时revision；不修改意图或付费快照。409 AGENT_RESOURCE_CONFLICT，依赖失败分支不启动；未知结果按原批次回执核对，不自动重派。详见[ADR-0101](adr/0101-parallel-canvas-executors-and-observed-cursors.md)。
@@ -40,7 +51,7 @@
 
 跨root详情/成果404；旧无记录任务保留原生工具历史。记录故障通过page.error显示。工具摘要采用字段白名单、长度限制与凭据/链接省略，不返回原文页正文、系统提示、reasoning或模型replay。CanvasGraph/DDL不变。
 
-文档类型：参考；负责人：项目维护者；最近核对：2026-11-10。契约 / Schema / 路由变更时复核。
+文档类型：参考；负责人：项目维护者；最近核对：2026-11-19。契约 / Schema / 路由变更时复核。
 
 可执行事实：[contracts](../src/shared/contracts.ts)、[v2](../src/shared/v2.ts)、[schema.sql](../src/host/persistence/schema.sql)、[service](../src/host/service.ts)。业务行为见[业务参考](business.md)，配置限额见[运行指南](operations.md)。
 
