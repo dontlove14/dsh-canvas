@@ -24,7 +24,7 @@ Agent 空间命名与权限见[ADR-0093](adr/0093-agent-space-name-and-integrati
 
 主Agent统筹、专业创作、同级执行子Agent和持久原文/成果/进度见[ADR-0086](adr/0086-creative-projects-and-scoped-canvas-executor.md)；工具参考见[数据接口](data-api.md)，新增验收见[手动清单](manual-tests.md)。
 
-文档类型：参考；负责人：项目维护者；最近核对：2026-11-17；复核周期：每次发布，最迟每月一次。
+文档类型：参考；负责人：项目维护者；最近核对：2026-12-04；复核周期：每次发布，最迟每月一次。
 
 本目录描述 SQLite / 多画布版本的当前实现。ADR-0001–0012 保留首版补录，0013–0017 记录存储 / Runtime 实施，0018 记录项目列表与编辑器导航；历史实现已标注替代关系。
 
@@ -45,6 +45,7 @@ Kling 4.0 的独立 KlingAI / Model Link 配置、文生与 Omni 参考用途见
 | 内容 | 权威维护位置 | README 的处理 |
 | --- | --- | --- |
 | 项目用途、前提、首次启动与最短使用路径 | [README](../README.md) | 保留可直接执行的入门步骤 |
+| 各版本的功能、修复与兼容性变化 | [版本改动说明](changelog/README.md) | 只保留更新记录链接 |
 | 项目许可、禁止商用与指定链接署名 | [LICENSE](../LICENSE)、[NOTICE](../NOTICE.md) | 保留许可摘要与可点击的 Model Link 链接；决策见[ADR-0069](adr/0069-non-commercial-modellink-attribution-license.md) |
 | 用户行为、状态、删除 / 引用 / 保存规则、功能边界 | [业务与功能](business.md) | 只保留影响首次使用的摘要和链接 |
 | 当前模块职责、依赖方向、数据流 | [架构说明](architecture.md) | 链接 |
@@ -64,6 +65,7 @@ README 回答“这是什么，怎样开始”；ADR 回答“为什么这样决
 | 文档 | 类型 / 主要读者 | 复核周期 | 提前复核的触发条件 / 代码证据 |
 | --- | --- | --- | --- |
 | [README](../README.md) | 教程；新用户 / 开发者 | 每次发布 | 包版本、CLI、首次使用变化；[package.json](../package.json) |
+| [版本改动说明](changelog/README.md) | 参考；用户 / 开发者 | 每次发布 | 新版本说明按版本从新到旧追加，保留历史；[package.json](../package.json) |
 | [业务与功能](business.md) | 参考；产品 / 开发 / 验收 | 每次功能变更，最迟每月 | 节点、引用、任务与交互变化；[Canvas](../src/client/Canvas.tsx)、[contracts](../src/shared/contracts.ts) |
 | [架构说明](architecture.md) | 解释；开发者 | 每次边界变更，最迟每月 | 模块、生命周期与依赖变化；[宿主入口](../src/host/index.ts)、[服务](../src/host/service.ts) |
 | [数据与接口](data-api.md) | 参考；集成 / 开发者 | 每次契约变更，最迟每月 | Schema、路由、持久版本变化；[contracts](../src/shared/contracts.ts)、[Store](../src/host/store.ts) |
