@@ -3,7 +3,7 @@ import { rm } from 'node:fs/promises'
 import { Readable } from 'node:stream'
 import { z } from 'zod'
 import { API_ROOT, IdSchema, WorkspaceIdSchema, ModelInputSchema, CanvasGraphSchema, TRACKED_STATUSES, validateGeneration, validateGraph, isGeneration, nodeMediaKind, type CanvasGraph, type Task, type WorkspaceState, type TaskAction } from '../shared/contracts'
-import { V2_ROOT, MutationSchema, NameSchema, parseTaskSearchParams, type GraphMutation } from '../shared/v2'
+import { V2_ROOT, MutationSchema, NameSchema, parseTaskSearchParams, SeedanceFinalizeSchema, type SeedanceFinalize, type GraphMutation } from '../shared/v2'
 import { CanvasError, Store } from './store'
 import { CanvasRuntime } from './runtime'
 import { hash, sql } from './persistence/database'
@@ -32,12 +32,16 @@ import { AgentControlCommandSchema } from '../shared/agent'
 import { PresenceSchema, ViewReportSchema, PresentationAckSchema } from '../shared/presentation'
 import { MediaImportSchema } from '../shared/mediaImports'
 import { MediaImports } from './media/imports'
+import { OperatorControlSchema } from '../shared/canvasApi/contracts'
+import { supportsSeedanceDraft, seedanceFinalResolutions } from '../shared/seedanceDraft'
 
 export interface CanvasConfig {
   dataDir: string; maxConcurrentTasks: number; pollIntervalMs: number; requestTimeoutMs: number; imageRequestTimeoutMs?: number
   maxMediaBytes: number; maxReferenceBytes: number; maxConcurrentAgents?: number
 }
 export const routeDefinitions = [
+  { suffix: 'operator-session', methods: ['GET'] as const, requestBody: 'buffered' as const },
+  { suffix: 'operator-control', methods: ['POST'] as const, requestBody: 'buffered' as const },
   { suffix: 'agent-stage', methods: ['GET'] as const, requestBody: 'buffered' as const },
   { suffix: 'import-media', methods: ['GET', 'POST'] as const, requestBody: 'buffered' as const },
   { suffix: 'agent-collaboration', methods: ['GET'] as const, requestBody: 'buffered' as const },
@@ -172,10 +176,13 @@ export class CanvasService {
     const receipt = await this.store.db.get('SELECT committed_revision AS revision,commit_hash AS commitHash,has_changes AS hasChanges FROM canvas_mutations WHERE canvas_id=? AND mutation_id=?', [canvas, input.mutationId])
     return { ...snapshot, mutation: { id: input.mutationId, replay, ...receipt } }
   }
-  async generate(canvas: string, nodeId: string, revision: number, requestId: string = randomUUID(), mock = false, tts = false, beforeCommit?: () => void): Promise<Task> {
+  async generate(canvas: string, nodeId: string, revision: number, requestId: string = randomUUID(), mock = false, tts = false, beforeCommit?: () => void, finalize?: SeedanceFinalize): Promise<Task> {
     let acceptedTaskId = ''
     let ttsCredentialRef: string | undefined
-    const requestHash = hash({ canvas, nodeId, revision, ...(mock ? { mock: true } : {}), ...(tts ? { tts: true } : {}) })
+    let sourceCredentialRef: string | undefined
+    if (finalize) finalize = SeedanceFinalizeSchema.parse(finalize)
+    if (finalize && (mock || tts)) throw new CanvasError('只有视频任务可基于样片生成成片')
+    const requestHash = hash({ canvas, nodeId, revision, ...(mock ? { mock: true } : {}), ...(tts ? { tts: true } : {}), ...(finalize ? { finalize } : {}) })
     const task = await this.store.update(canvas, async (state) => {
       const replay = await this.store.db.get('SELECT task_id,request_hash FROM task_details WHERE request_id=?', [requestId])
       if (replay) {
@@ -189,7 +196,32 @@ export class CanvasService {
       const node = state.graph.nodes.find((n) => n.id === nodeId)
       if (!node || !isGeneration(node.kind)) throw new CanvasError('请选择生成节点')
       let snapshot: AnyTaskSnapshot
-      if (tts) {
+      if (finalize) {
+        const source = state.tasks.find((task) => task.id === finalize.taskId)
+        if (node.kind !== 'video-generation' || !source || source.nodeId !== nodeId
+          || source.workspaceId !== canvas || !supportsSeedanceDraft(source.snapshot.model)
+          || !('draft' in source.snapshot.params) || !source.snapshot.params.draft
+          || source.status !== 'completed' || !source.providerTaskId || !source.resultIds.includes(finalize.assetId))
+          throw new CanvasError('请选择此节点已成功生成的样片', 409, 'DRAFT_SOURCE_INVALID')
+        const asset = state.assets.find((asset) => asset.id === finalize.assetId)
+        const ready = await this.store.db.get("SELECT file_state FROM canvas_assets WHERE canvas_id=? AND id=?", [canvas, finalize.assetId])
+        if (!asset || asset.kind !== 'video' || asset.taskId !== source.id || ready?.file_state !== 'ready')
+          throw new CanvasError('样片原文件尚未保存或已不可用', 409, 'DRAFT_SOURCE_INVALID')
+        const info = await this.store.seedanceDraftInfo(source)
+        if (!info?.expiresAt) throw new CanvasError('尚未取得样片有效期，请核对原任务回执', 409, 'DRAFT_EXPIRY_UNKNOWN')
+        if (Date.now() >= info.expiresAt) throw new CanvasError('样片已过期，请重新生成样片', 409, 'DRAFT_EXPIRED')
+        if (!seedanceFinalResolutions(source.snapshot.model).includes(finalize.resolution))
+          throw new CanvasError('当前样片渠道不支持这个成片分辨率', 400, 'DRAFT_RESOLUTION_INVALID')
+        const credential = await this.store.db.get('SELECT credential_ref FROM task_details WHERE task_id=?', [source.id])
+        if (!credential?.credential_ref) throw new CanvasError('原样片凭据不可用', 409, 'TASK_CREDENTIALS_MISSING')
+        await this.store.taskPrivate(source.id)
+        sourceCredentialRef = credential.credential_ref
+        const { draft: _draft, draftFinalResolution: _remembered, ...params } = source.snapshot.params as import('../shared/contracts').GenerationParams
+        snapshot = { ...source.snapshot as import('../shared/contracts').TaskSnapshot,
+          params: { ...params, size: `${finalize.resolution}/${params.size.split('/')[1]}` },
+          seedanceDraftSource: { taskId: source.id, assetId: finalize.assetId, providerTaskId: source.providerTaskId, expiresAt: info.expiresAt } }
+        validateGeneration(snapshot, [])
+      } else if (tts) {
         if (node.kind !== 'tts-generation') throw new CanvasError('请选择语音生成节点')
         validateTtsText(node.prompt)
         const service = this.store.ttsService()
@@ -209,7 +241,8 @@ export class CanvasService {
         if (!node.modelId || !node.params || isTtsParams(node.params)) throw new CanvasError('请先选择模型')
         const model = mock ? mockRecord(node.modelId) : this.store.model(node.modelId).model
         if (model.kind !== nodeMediaKind(node.kind)) throw new CanvasError('模型类型与节点不一致')
-        snapshot = { model, prompt: node.prompt.trim(), params: node.params, referenceIds: state.graph.edges.filter((e) => e.target === nodeId).map((e) => e.assetId) }
+        const { draftFinalResolution: _preference, ...submittedParams } = node.params
+        snapshot = { model, prompt: node.prompt.trim(), params: submittedParams, referenceIds: state.graph.edges.filter((e) => e.target === nodeId).map((e) => e.assetId) }
         if (isMultimodalVideo(model)) snapshot.params = videoGenerationParams(snapshot.params, snapshot.referenceIds, model)
         if (mock) validateMockGeneration(snapshot, state.assets)
         else validateGeneration(snapshot, state.assets)
@@ -217,7 +250,7 @@ export class CanvasService {
           : resolvePrompt(snapshot.prompt, snapshot.referenceIds, state.assets)
       }
       let bytes = 0
-      for (const id of snapshot.referenceIds) {
+      for (const id of finalize ? [] : snapshot.referenceIds) {
         const locator = await this.store.locator(canvas, id)
         bytes += locator.bytes
         if (isMultimodalVideo(snapshot.model)) {
@@ -226,13 +259,14 @@ export class CanvasService {
         } else if (bytes > this.config.maxReferenceBytes) throw new CanvasError('参考素材总大小超过限制', 413)
       }
       if ((await this.store.db.get("SELECT COUNT(*) AS count FROM task_catalog WHERE status IN ('queued','running','external_wait','saving')")).count >= 1000) throw new CanvasError('任务队列已满，请稍后再提交', 429, 'QUEUE_FULL')
-      if (!mock && snapshot.model.protocol === 'seedance-video') await this.reviews.pin(canvas, requestId, requestHash, snapshot as import('../shared/contracts').TaskSnapshot)
+      if (!mock && !finalize && snapshot.model.protocol === 'seedance-video') await this.reviews.pin(canvas, requestId, requestHash, snapshot as import('../shared/contracts').TaskSnapshot)
       const task: Task = { id: randomUUID(), nodeId, workspaceId: canvas, snapshot, status: 'submitted', resultIds: [], createdAt: Date.now(), updatedAt: Date.now() }
       state.tasks.push(task)
       acceptedTaskId = task.id
       return task
     }, (_before, after) => {
-      return [sql('UPDATE task_details SET request_id=?,request_hash=? WHERE task_id=?', [requestId, requestHash, acceptedTaskId]), ...(ttsCredentialRef ? [sql('UPDATE task_details SET credential_ref=? WHERE task_id=?', [ttsCredentialRef, acceptedTaskId])] : [])]
+      return [sql('UPDATE task_details SET request_id=?,request_hash=? WHERE task_id=?', [requestId, requestHash, acceptedTaskId]),
+        ...((ttsCredentialRef || sourceCredentialRef) ? [sql('UPDATE task_details SET credential_ref=? WHERE task_id=?', [ttsCredentialRef ?? sourceCredentialRef!, acceptedTaskId])] : [])]
     }, beforeCommit)
     this.runtime.wake()
     return task
@@ -301,6 +335,12 @@ export class CanvasService {
         if (!(await this.store.db.get('SELECT id FROM canvases WHERE id=? AND deleted_at IS NULL', [id]))) throw new CanvasError('画布不存在', 404)
         return id
       }
+      if (suffix.startsWith('operator-')) {
+        const operators = this.agentControl?.operators
+        if (!operators) throw new CanvasError('外部画布能力未启用', 503, 'CAPABILITY_DISABLED')
+        if (suffix === 'operator-session' && request.method === 'GET') return json(operators.session(z.string().min(1).max(200).parse(url.searchParams.get('sessionId'))))
+        if (suffix === 'operator-control' && request.method === 'POST') return json(await operators.owner(OperatorControlSchema.parse(await request.json())))
+      }
       if (suffix.startsWith('agent-')) {
         const agent = this.agentControl
         if (!agent) throw new CanvasError('当前环境未启用画布 Agent', 503, 'AGENT_UNAVAILABLE')
@@ -367,6 +407,7 @@ export class CanvasService {
         if (suffix === 'agent-presence' && request.method === 'POST') {
           const input = PresenceSchema.parse(await request.json())
           agent.presentation.reportPresence(input.viewId, input.sessionId, input.visible)
+          await agent.operators?.reportOpened(input)
           return json({ ok: true })
         }
         if (['agent-presentation', 'agent-presentation-events'].includes(suffix) && request.method === 'GET') {
@@ -488,7 +529,9 @@ export class CanvasService {
             const after = z.coerce.number().int().nonnegative().parse(url.searchParams.get('afterRevision'))
             return json(await this.store.graphChanges(id, after))
           }
-          return json({ ...await this.store.snapshot(id), ...(this.agentControl ? { agentControl: this.agentControl.control(id) } : {}) })
+          return json({ ...await this.store.snapshot(id), ...(this.agentControl ? { agentControl: this.agentControl.control(id),
+            operator: { external: !!this.agentControl.control(id).sessionId && (this.agentControl.operators?.isExternal(this.agentControl.control(id).sessionId!) ?? false),
+              settling: this.agentControl.isSettling(id) } } : {}) })
         }
         if (request.method === 'POST') return json(await this.mutateGraph(id, MutationSchema.parse(await request.json())))
       }
@@ -498,10 +541,9 @@ export class CanvasService {
         if (request.method === 'POST') return json(await this.mediaImports.copy(id, MediaImportSchema.parse(await request.json())))
       }
       if (['generate', 'mock-generate', 'tts-generate'].includes(suffix) && request.method === 'POST') {
-        const body = z.object({ nodeId: IdSchema, revision: z.number().int().nonnegative(), requestId: IdSchema }).strict().parse(await request.json())
-        const task = await this.generate(await requireCanvas(), body.nodeId, body.revision, body.requestId, suffix === 'mock-generate', suffix === 'tts-generate')
-        const { snapshot: _s, providerTaskId: _p, error: _e, ...summary } = task
-        return json({ ...summary, requestId: body.requestId }, 202)
+        const body = z.object({ nodeId: IdSchema, revision: z.number().int().nonnegative(), requestId: IdSchema, finalize: SeedanceFinalizeSchema.optional() }).strict().parse(await request.json())
+        const task = await this.generate(await requireCanvas(), body.nodeId, body.revision, body.requestId, suffix === 'mock-generate', suffix === 'tts-generate', undefined, body.finalize)
+        return json(await this.store.taskSummary(task, body.requestId), 202)
       }
       if (suffix === 'task-search' && request.method === 'GET') return json(await this.store.searchTasks(parseTaskSearchParams(url.searchParams)))
       if (suffix === 'tasks' && request.method === 'GET') {

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { ReactFlow, ReactFlowProvider } from '@xyflow/react'
+import { ReactFlow, ReactFlowProvider, type NodeProps } from '@xyflow/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { CanvasApi } from '../src/client/api'
 import { CanvasSettings } from '../src/client/Settings'
@@ -24,6 +24,8 @@ const roots: Root[] = [], states: CanvasReviewState[] = []
 const noop = () => {}
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.stubGlobal('ResizeObserver', class { observe() {}; unobserve() {}; disconnect() {} })
+  vi.stubGlobal('DOMMatrixReadOnly', class { m22 = 1 })
   vi.stubGlobal('IntersectionObserver', class { observe() {}; disconnect() {} })
   Object.assign(HTMLDialogElement.prototype, { showModal: noop, close: noop })
   vi.spyOn(HTMLDialogElement.prototype, 'showModal').mockImplementation(noop)
@@ -38,6 +40,11 @@ async function mount(element: ReactNode) {
   const root = createRoot(host); roots.push(root)
   await act(async () => root.render(element))
   return { host, root }
+}
+const mediaNodeTypes = { media: ({ data }: NodeProps) => data.content as ReactNode }
+function FlowMedia({ node, children }: { node: CanvasNode; children: ReactNode }) {
+  return <ReactFlow nodes={[{ id: node.id, type: 'media', data: { content: children }, position: node.position, width: 360, height: 180 }]}
+    edges={[]} nodeTypes={mediaNodeTypes} width={1000} height={800} />
 }
 function fixtures(kind: 'image' | 'video' | 'audio' = 'image') {
   const api = new CanvasApi(), state = new CanvasReviewState(api, 'w'); states.push(state)
@@ -240,14 +247,15 @@ it('cancels a late secret preview when leaving the new settings tab', async () =
 it.each(['image', 'video'] as const)('reviews only the selected main %s in a single batch, including expansion and main changes', async (kind) => {
   const f = fixtures(kind)
   f.state.merge(job(f.assets[0], 'active'))
-  const view = (main: number, expanded: boolean) => <ReviewContext.Provider value={f.environment}><ReactFlowProvider>
+  const view = (main: number, expanded: boolean) => <ReviewContext.Provider value={f.environment}><ReactFlowProvider><FlowMedia node={f.node}>
     <GenerationNode node={f.node} asset={f.assets[main]} results={f.assets} selected expanded={expanded} api={f.api} workspace="w"
       playing={false} onPlay={noop} onStop={noop} onRename={noop} onResult={noop} onExpand={noop} onOpen={noop} onSize={noop} />
-  </ReactFlowProvider></ReviewContext.Provider>
+  </FlowMedia></ReactFlowProvider></ReviewContext.Provider>
   const { host, root } = await mount(view(0, false))
   expect(host.querySelectorAll('[data-review-asset]')).toHaveLength(1)
   expect(host.querySelector('[aria-label="Bytedance · 审核通过"]')).toBeTruthy()
   await act(async () => root.render(view(1, true)))
+  await act(async () => host.querySelector<HTMLElement>(`[data-asset-id="${f.assets[1].id}"] .dc-generation-media`)!.click())
   const trigger = host.querySelector<HTMLButtonElement>('[data-review-asset]')!
   expect(host.querySelectorAll('[data-review-asset]')).toHaveLength(1); expect(trigger.dataset.reviewAsset).toBe(f.assets[1].id)
   expect(host.querySelector('[aria-label="Bytedance · 审核通过"]')).toBeNull()
@@ -260,19 +268,21 @@ it.each(['image', 'video', 'audio'] as const)('offers a review per actual histor
   const tasks: TaskSummary[] = [0, 1].map((index) => ({ id: crypto.randomUUID(), requestId: crypto.randomUUID(), nodeId: f.node.id,
     workspaceId: 'w', status: 'completed', resultIds: f.assets.slice(index, index === 0 ? 1 : 3).map((asset) => asset.id), createdAt: index, updatedAt: 1 }))
   const cards = tasks.map((task, index) => ({ task, results: index === 0 ? [f.assets[0]] : f.assets.slice(1) }))
-  const view = (expanded: boolean) => <ReviewContext.Provider value={f.environment}><ReactFlowProvider>
-    <HistoryNode node={f.node} cards={cards} connectedAssets={[]} selected expanded={expanded} api={f.api} workspace="w"
+  const view = (expanded: boolean) => <ReviewContext.Provider value={f.environment}><ReactFlowProvider><FlowMedia node={f.node}>
+    <HistoryNode node={f.node} cards={[...cards]} connectedAssets={[]} selected expanded={expanded} api={f.api} workspace="w"
+      inspection={expanded ? { nodeId: f.node.id, identity: tasks[1].requestId!, assetId: f.assets[2].id } : undefined}
       playing={false} onPlay={noop} onStop={noop} onRename={noop} onExpand={noop} onOpen={noop} onSize={noop} onInspect={inspect} />
-  </ReactFlowProvider></ReviewContext.Provider>
+  </FlowMedia></ReactFlowProvider></ReviewContext.Provider>
   const { host, root } = await mount(view(true))
-  expect([...host.querySelectorAll<HTMLElement>('[data-review-asset]')].map((item) => item.dataset.reviewAsset)).toEqual(f.assets.map((asset) => asset.id))
+  expect([...host.querySelectorAll<HTMLElement>('[data-review-asset]')].map((item) => item.dataset.reviewAsset))
+    .toEqual((kind === 'audio' ? f.assets : [f.assets[2]]).map((asset) => asset.id))
   await act(async () => host.querySelector<HTMLButtonElement>(`[data-review-asset="${f.assets[2].id}"]`)!.click())
   expect(f.environment.open).toHaveBeenCalledExactlyOnceWith(f.assets[2]); expect(inspect).not.toHaveBeenCalled()
   await act(async () => root.render(view(false)))
   expect(host.querySelectorAll('[data-review-asset]')).toHaveLength(1)
   const review = host.querySelector('[data-review-asset]')!
   expect(review.parentElement).toBe(host.querySelector('[title="展开提交记录"]')!.parentElement)
-  expect(host.querySelectorAll('.dc-group-actions')).toHaveLength(1)
+  expect(host.querySelectorAll(kind === 'audio' ? '.dc-group-actions' : '.dc-resource-toolbar')).toHaveLength(1)
   cards[0] = { ...cards[0], results: [] }; await act(async () => root.render(view(false)))
   expect(host.querySelector('[data-review-asset]')).toBeNull()
   expect(host.querySelector('.dc-resource-title [data-review-badges]')).toBeNull()
@@ -490,10 +500,10 @@ it('enables an existing canvas after either supplier is configured without waiti
   vi.mocked(f.api.reviewSettings).mockResolvedValue({ profiles: [] })
   vi.spyOn(f.api, 'reviews').mockResolvedValue({ items: [], revision: 0, busy: false })
   const groups = vi.spyOn(f.api, 'reviewGroups'), submit = vi.spyOn(f.api, 'submitReview')
-  const { host } = await mount(<ReviewContext.Provider value={f.environment}><ReactFlowProvider>
+  const { host } = await mount(<ReviewContext.Provider value={f.environment}><ReactFlowProvider><FlowMedia node={f.node}>
     <GenerationNode node={f.node} asset={f.assets[0]} results={f.assets} selected expanded={false} api={f.api} workspace="w"
       playing={false} onPlay={noop} onStop={noop} onRename={noop} onResult={noop} onExpand={noop} onOpen={noop} onSize={noop} />
-  </ReactFlowProvider></ReviewContext.Provider>)
+  </FlowMedia></ReactFlowProvider></ReviewContext.Provider>)
   act(() => f.state.setActive(true))
   const media = host.querySelector('.dc-generation-media')
   for (const provider of ['bytedance', 'byteplus'] as const) {

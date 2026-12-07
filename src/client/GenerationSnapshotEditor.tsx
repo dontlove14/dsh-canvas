@@ -6,6 +6,7 @@ import type { CanvasApi } from './api'
 import { SignedImage } from './SignedMedia'
 import { nodeEditorPosition, readonlyEditorBounds } from './nodeOverlayLayout'
 import { MediaIcon } from './MediaIcon'
+import { UiButton } from './ui'
 
 /** Immutable task inputs: no graph, upload, parameter or submission callbacks. */
 export function GenerationSnapshotEditor({ api, workspace, snapshot, assets = [], error, anchor, restoring = false, readOnly = false, onOpen }: {
@@ -27,6 +28,11 @@ export function GenerationSnapshotEditor({ api, workspace, snapshot, assets = []
     <div className="dc-snapshot-heading"><strong>{restoring ? '最后一次提交' : '生成记录'}</strong>
       {!restoring && <small className="dc-muted">{readOnly ? '只读 · 本次任务的提交输入' : '只读 · 收起堆叠后可编辑并生成'}</small>}</div>
     {error ? <p role="alert">{error}</p> : !snapshot ? <p role="status">正在读取生成记录…</p> : <>
+      {'seedanceDraftSource' in snapshot && snapshot.seedanceDraftSource && <p>
+        基于原样片生成
+        <UiButton disabled={!onOpen || !assets.some((asset) => asset.id === snapshot.seedanceDraftSource!.assetId)}
+          onClick={() => { const asset = assets.find((asset) => asset.id === snapshot.seedanceDraftSource!.assetId); if (asset) onOpen?.(asset) }}>查看来源样片</UiButton>
+      </p>}
       {!!snapshot.referenceIds.length && <div className="dc-reference-row">
         {snapshot.referenceIds.map((id, index) => <button className="dc-reference" key={id}
           aria-label={`查看引用 ${index + 1}`} disabled={!onOpen || !assets.some((asset) => asset.id === id)}
@@ -44,11 +50,12 @@ export function GenerationSnapshotEditor({ api, workspace, snapshot, assets = []
       <div className="dc-snapshot-prompt" data-dc-text-selectable="true" role="textbox" aria-label={tts ? '文字内容' : '提示词'} aria-readonly="true" contentEditable={false} tabIndex={0}>{snapshot.prompt}</div>
       <div className="dc-snapshot-model"><strong>{snapshot.model.name}</strong><small>{providerFor(snapshot.model)?.label ?? snapshot.model.model_id}</small></div>
       <dl className="dc-snapshot-params">
-        {Object.entries(snapshot.params).filter(([key]) => key !== 'type').map(([key, value]) => <div key={key}>
+        {Object.entries(snapshot.params).filter(([key]) => key !== 'type' && key !== 'draftFinalResolution').map(([key, value]) => <div key={key}>
           <dt>{{ size: '尺寸', n: '生成数量', seconds: '时长（秒）', background: '背景', quality: '画质',
-            videoMode: '生成模式', firstFrameId: '首帧', lastFrameId: '尾帧', generateAudio: '同步音频',
+            videoMode: '生成模式', firstFrameId: '首帧', lastFrameId: '尾帧', generateAudio: '同步音频', draft: '生成类型',
             klingReferenceRoles: '素材用途', audio: '音频', reference_id: '音色 ID', reference_text: '参考音频原文', speed: '语速', volume: '音量' }[key] ?? key}</dt><dd data-dc-text-selectable="true">{
-              key === 'videoMode' ? (snapshot.model.protocol === 'kling-video' ? KLING_VIDEO_MODES : SEEDANCE_VIDEO_MODES).find((mode) => mode.value === value)?.label ?? String(value)
+              key === 'draft' ? value ? '样片' : '成片'
+                : key === 'videoMode' ? (snapshot.model.protocol === 'kling-video' ? KLING_VIDEO_MODES : SEEDANCE_VIDEO_MODES).find((mode) => mode.value === value)?.label ?? String(value)
                 : key === 'klingReferenceRoles' ? Object.entries(value as Record<string, KlingRole>).map(([id, role]) =>
                   `素材 ${snapshot.referenceIds.indexOf(id) + 1}：${klingRoleLabel(role)}`).join('；')
                 : key === 'firstFrameId' || key === 'lastFrameId' ? `图片 ${snapshot.referenceIds.indexOf(String(value)) + 1}`

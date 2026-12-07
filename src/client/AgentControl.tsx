@@ -5,6 +5,7 @@ import type { SessionId } from '@deepseek-ai/dsh-session'
 import { CanvasApi } from './api'
 import { UiButton } from './ui'
 import type { CanvasControl } from '../shared/agent'
+import type { OperatorSession } from '../shared/canvasApi/contracts'
 import { MODEL_CAPABILITY_FAILED_HINT, MODEL_CAPABILITY_PENDING_HINT, NON_MULTIMODAL_MODEL_HINT, NativeModelOptionRestriction, modelRouteKey } from './nativeModelRestrictions'
 
 export function AgentControlBar({ api, canvasId, sessionId, control, flush, refresh, report, disabled }: {
@@ -12,24 +13,49 @@ export function AgentControlBar({ api, canvasId, sessionId, control, flush, refr
   flush: () => Promise<number>; refresh: () => Promise<void>; report: (error: unknown) => void; disabled: boolean
 }) {
   const [busy, setBusy] = useState(false)
+  const [operator, setOperator] = useState<OperatorSession>()
+  const external = !!operator?.eligible
+  const approval = operator?.approvals.find((item) => item.canvasId === canvasId)
+  useEffect(() => {
+    let alive = true, fetching = false
+    const refresh = async () => {
+      if (!sessionId || fetching || document.hidden) return
+      fetching = true
+      try { const state = await api.operatorSession(sessionId); if (alive) setOperator(state) }
+      catch { if (alive) setOperator(undefined) }
+      finally { fetching = false }
+    }
+    setOperator(undefined); void refresh()
+    const timer = setInterval(() => { void refresh() }, 1000)
+    return () => { alive = false; clearInterval(timer) }
+  }, [api, sessionId, canvasId, control?.epoch, busy])
   const act = async () => {
     setBusy(true)
     try {
       if (control?.mode === 'agent') await api.takeover(canvasId)
       else {
-        if (!sessionId) throw new Error('请在「无限画布」会话的画布侧栏中委托')
+        if (!sessionId) throw new Error('请在已启用画布能力的会话侧栏中委托')
         const revision = await flush()
-        await api.delegate(canvasId, sessionId, revision)
+        if (external) await api.approveOperator(canvasId, sessionId, revision, control?.epoch ?? 0)
+        else await api.delegate(canvasId, sessionId, revision)
       }
       await refresh()
     } catch (error) { report(error) }
     finally { setBusy(false) }
   }
+  const revoke = async () => {
+    if (!sessionId || !approval) return
+    setBusy(true)
+    try { await api.revokeOperator(canvasId, sessionId, approval.authorityVersion); await refresh() }
+    catch (error) { report(error) }
+    finally { setBusy(false) }
+  }
   return <div className="dc-agent-control">
-    <span>{control?.mode === 'agent' ? 'Agent 协作 · 画布只读' : '人工手动'}</span>
+    <span>{control?.mode === 'agent' ? 'Agent 协作 · 画布只读' : approval?.edit === 'granted' ? '人工手动 · Agent 已授权' : '人工手动'}</span>
     <UiButton variant={control?.mode === 'agent' ? 'primary' : 'outline'} disabled={busy || disabled || (!sessionId && control?.mode !== 'agent')} onClick={() => void act()}>
       {control?.mode === 'agent' ? '人工接管' : '交给 Agent'}
     </UiButton>
+    {external && approval?.read === 'granted' && <UiButton variant="outline" disabled={busy || disabled} onClick={() => void revoke()}>撤销授权</UiButton>}
   </div>
 }
 

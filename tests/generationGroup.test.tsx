@@ -23,7 +23,7 @@ function render(node: CanvasNode, results: Asset[], main: number, expanded: bool
 }
 
 describe('generation result group', () => {
-  it.each(['image', 'video'] as const)('shows handles only on the main %s and keeps collapse on the bottom-left result', (kind) => {
+  it.each(['image', 'video'] as const)('shows handles only on the main %s and keeps media cards free of action buttons', (kind) => {
     // Three results also occurs when a batch is only partially saved.
     for (const count of [2, 3, 4, 10]) {
       const { node, results } = fixtures(kind, count)
@@ -36,8 +36,7 @@ describe('generation result group', () => {
         expect(markup.match(/react-flow__handle-right/g)).toHaveLength(1)
         for (const [index, cell] of cells.entries()) {
           expect(cell.includes('react-flow__handle')).toBe(index === main)
-          expect(cell.includes('收起')).toBe(index === collapseIndex)
-          expect(cell.includes('设为主图')).toBe(index !== main)
+          expect(cell.includes('dc-group-actions')).toBe(false)
         }
         expect(generationFrame(results[main], count, true).collapseIndex).toBe(collapseIndex)
         expect(markup).not.toContain('result:')

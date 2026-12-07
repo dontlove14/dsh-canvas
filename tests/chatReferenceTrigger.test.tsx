@@ -5,7 +5,7 @@ import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { nativeInputTrigger } from './support/nativeInputTrigger'
 vi.mock('@deepseek-ai/dsh-client-ui-input-trigger/client', async () => (await import('./support/nativeInputTrigger')).nativeInputTrigger())
-import { chatReferenceSource, hashController, hashDetectionText } from '../src/client/chatReferenceTrigger'
+import { chatReferenceSource, hashController, hashDetectionText, installChatReferenceTrigger } from '../src/client/chatReferenceTrigger'
 import { referenceText, referenceSpans, type ChatReference, type ChatReferenceChoices } from '../src/shared/chatReferences'
 import { chatReferenceTextRule } from '../src/client/chatReferenceText'
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
@@ -28,6 +28,54 @@ function fixture(...initial: [unknown?]) {
 }
 const settle = () => new Promise<void>((resolve) => { setTimeout(resolve, 0) })
 describe('Native # reference integration', () => {
+  it('keeps a mounted preset subscription and menu stable when the native projection repeats the same value', async () => {
+    const f = fixture(), listeners: Array<() => void> = [], disposers: Array<() => void> = []
+    const preset = { getSnapshot: () => 'customer', subscribe: (listener: () => void) => { listeners.push(listener); return () => {} } }
+    const session = { projections: { faceOf: () => preset } }, binding = { sessionId: 'test', session, ctx: { effect: (fn: () => () => void) => disposers.push(fn()) } }
+    const availability = { available: () => true, subscribe: vi.fn(() => () => {}) }
+    const ctx = { inputTriggers: { sessionOf: () => f.original }, sessions: { sessionOf: () => session, binding: () => binding } }
+    const off = installChatReferenceTrigger(ctx as any, f.api as any, undefined, availability as any)
+    const controller = ctx.inputTriggers.sessionOf()
+    controller.track('#', 1, { tier: 'plain' }, 1); await settle()
+    for (let notification = 0; notification < 5; notification++) { listeners[0](); await settle() }
+    expect(availability.subscribe).toHaveBeenCalledTimes(1)
+    expect(f.api.referenceChoices).toHaveBeenCalledTimes(1)
+    expect(controller.menu.getSnapshot().open).toBe(true)
+    off(); for (const dispose of disposers) dispose(); f.dispose()
+  })
+  it.each([403, 500])('keeps a failed %s lookup as a stable hint instead of reopening the menu', async (status) => {
+    const f = fixture(), controller = f.controller
+    f.api.referenceChoices.mockRejectedValue({ status })
+    controller.track('#', 1, { tier: 'plain' }, 1); await settle()
+    controller.track('#', 1, { tier: 'plain' }, 1); await settle()
+    expect(controller.menu.getSnapshot().open).toBe(true)
+    expect(controller.menu.getSnapshot().groups[0].items[0].name).toBe(status === 403 ? '当前画布读取权限不可用' : '画布引用暂时无法加载')
+    expect(f.api.referenceChoices).toHaveBeenCalledTimes(1)
+    f.dispose()
+  })
+  it('keeps an empty # result as a stable non-inserting hint through repeated editor renders', async () => {
+    const f = fixture(), c = f.controller
+    f.api.referenceChoices.mockResolvedValue({ preset: true, media: [], folders: [], items: [] })
+    c.track('#', 1, { tier: 'plain' }, 1); await settle()
+    for (let render = 0; render < 5; render++) {
+      c.track('#', 1, { tier: 'plain' }, 1); await settle()
+      expect(c.menu.getSnapshot().open).toBe(true)
+      expect(c.menu.getSnapshot().groups[0]?.items[0]?.name).toBe('没有可引用的节点或素材')
+    }
+    expect(f.api.referenceChoices).toHaveBeenCalledTimes(1)
+    c.pick({ source: 'canvas-hash', index: 0 }, 'menu')
+    expect(f.events).toEqual([])
+    f.dispose()
+  })
+  it('prompts for the collaborative canvas without querying nodes when no editor is open', async () => {
+    const f = fixture()
+    const source = chatReferenceSource('test', f.api, () => true, () => null)
+    const rows = await source.candidates({} as any, { query: '', signal: new AbortController().signal } as any)
+    expect(rows).toMatchObject([{ name: '请先打开需要协同的画布' }])
+    expect(rows[0]?.value).toBeUndefined()
+    expect(f.api.referenceChoices).not.toHaveBeenCalled()
+    f.dispose()
+  })
   const hierarchy = () => {
     const f = fixture()
     f.dispose()
@@ -92,10 +140,12 @@ describe('Native # reference integration', () => {
     await settle()
     finish(f.choices); await settle()
     expect(c.menu.getSnapshot().groups[0].items[0].name).toBe('正在编辑/')
+const requests = f.api.referenceChoices.mock.calls.length, events = f.events.length
     f.changeCanvas(null); await settle()
-    expect(f.api.referenceChoices).toHaveBeenLastCalledWith('test', '', expect.any(AbortSignal), { view: 'node-media', currentCanvasId: null })
-    c.pick('canvas-hash', 1)
-    expect(f.events.at(-1).data.span).toEqual({ start: 1, end: 2, draftRev: 10 })
+    expect(f.api.referenceChoices).toHaveBeenCalledTimes(requests)
+    expect(c.menu.getSnapshot().groups[0].items).toMatchObject([{ name: '请先打开需要协同的画布' }])
+    c.pick('canvas-hash', 0)
+    expect(f.events).toHaveLength(events)
     f.dispose()
   })
   it.each([undefined, null, 'standard', 'canvas-image'])('treats # as literal text without candidate requests for preset %s', async (preset) => {
@@ -107,7 +157,7 @@ describe('Native # reference integration', () => {
     expect(c.menu.getSnapshot().open).toBe(false)
     expect(f.api.referenceChoices).not.toHaveBeenCalled()
     expect(await f.source.candidates({} as any, { query: '', signal: new AbortController().signal } as any)).toEqual([])
-    await expect(c.serializeReference('canvas-hash', JSON.stringify(f.ref), new AbortController().signal)).rejects.toThrow('无限画布')
+    await expect(c.serializeReference('canvas-hash', JSON.stringify(f.ref), new AbortController().signal)).rejects.toThrow('画布能力')
     expect(f.api.resolveReference).not.toHaveBeenCalled()
     c.track('@', 1, { tier: 'plain' }, 2); await settle()
     expect(c.menu.getSnapshot().groups[0].source).toBe('native')
@@ -160,7 +210,7 @@ describe('Native # reference integration', () => {
     f.api.resolveReference.mockImplementationOnce(() => new Promise((resolve) => { resolved = resolve }))
     const serialized = c.serializeReference('canvas-hash', JSON.stringify(f.ref), new AbortController().signal)
     f.setPreset('standard'); resolved({ text: 'stale' })
-    await expect(serialized).rejects.toThrow('无限画布')
+    await expect(serialized).rejects.toThrow('画布能力')
     expect(f.events).toEqual([])
     f.dispose()
   })
@@ -305,7 +355,7 @@ describe('Native # reference integration', () => {
     expect(f.api.referenceChoices).toHaveBeenCalledTimes(requests)
     f.api.referenceChoices.mockResolvedValueOnce({ preset: true, cwd: '/workspace', media: [] })
     c.track('#', 1, { tier: 'plain' }, 3); await settle()
-    expect(c.menu.getSnapshot().groups.flatMap((group) => group.items)).toEqual([])
+    expect(c.menu.getSnapshot().groups.flatMap((group) => group.items)).toMatchObject([{ name: '没有可引用的节点或素材' }])
     expect(f.events).toEqual([])
     const legacy: ChatReference = { version: 1, kind: 'file', sessionId: 'test', cwd: '/workspace', path: '方案.md', label: '方案.md' }
     expect(await c.serializeReference('canvas-hash', JSON.stringify(legacy), new AbortController().signal)).toBe(referenceText(legacy))

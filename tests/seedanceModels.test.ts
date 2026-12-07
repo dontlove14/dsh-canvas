@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { randomUUID, createHash } from 'node:crypto'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
@@ -17,6 +17,7 @@ import { capabilitiesFor, defaultParams, emptyGraph, ModelInputSchema, validateG
 import { normalizeSeedanceGraphReferences, seedanceGenerationParams, seedanceFrameParams, validateSeedanceConnections } from '../src/shared/seedance'
 import { sql } from '../src/host/persistence/database'
 import { initialize, fakeFactory } from './support/objectStorage'
+import { setSeedanceDraft, seedanceDraftExpiresAt, supportsSeedanceDraft, seedanceFinalResolutions, draftExpiryLabel } from '../src/shared/seedanceDraft'
 
 const models = BUILTIN_MODELS.filter((model) => model.protocol === 'seedance-video')
 const cleanup: Array<() => Promise<void>> = []
@@ -221,6 +222,57 @@ describe('Seedance native submit/query protocol', () => {
 })
 
 describe('Seedance exact reference inspection and durable OSS tasks', () => {
+  it('creates draft wire requests at 480p, pins the selected original sample after edits and restart, and preserves graph/DDL', async () => {
+    const root = await directory(), output = await videoBytes(root), sent: Array<{ body: any; key: string | null }> = []
+    const createdAt = Math.floor(Date.now() / 1000) - 3600
+    const fetch = vi.fn(async (_url: string, init: RequestInit = {}) => {
+      if (init.method !== 'POST') return new Response(new Uint8Array(output), { headers: { 'content-type': 'video/mp4' } })
+      sent.push({ body: JSON.parse(init.body as string), key: new Headers(init.headers).get('authorization') })
+      return Response.json({ id: `cgt-draft-${sent.length}`, status: 'succeeded', created_at: createdAt,
+        content: { video_url: 'https://cdn.invalid/sample.mp4' } })
+    })
+    vi.stubGlobal('fetch', fetch)
+    const instance = await service(root), generator = await node(instance, 7)
+    const original = { ...generator, prompt: '样片 A 的原始镜头', params: setSeedanceDraft({ ...snapshot(7).params, size: '1080p/9:16' }, true) }
+    await instance.saveGraph('w', { ...emptyGraph(), nodes: [original] }, 1)
+    const ddl = await instance.store.db.all('SELECT sql FROM sqlite_master ORDER BY name')
+    const accepted = await instance.generate('w', original.id, 2), first = await wait(instance, accepted.id, 'completed')
+    expect(sent[0].body).toMatchObject({ draft: true, resolution: '480p', ratio: '9:16' })
+    expect(first.snapshot.params).not.toHaveProperty('draftFinalResolution')
+    const summary = (await instance.store.snapshot('w')).tasks.find((task) => task.id === first.id)!
+    expect(summary.seedanceDraft).toEqual({ createdAt: createdAt * 1000, expiresAt: createdAt * 1000 + 7 * 86400000, finalResolutions: ['1080p'] })
+    await instance.store.saveModel({ ...snapshot(7).model, endpoint_id: 'ep-changed-after-draft', api_key: 'new-key' })
+    const edited = { ...original, prompt: '样片 B 的新镜头', params: { ...original.params, seconds: 10 } }
+    await instance.saveGraph('w', { ...emptyGraph(), nodes: [edited] }, 2)
+    const second = await instance.generate('w', original.id, 3)
+    await wait(instance, second.id, 'completed')
+    await instance.close()
+    const resumed = await service(root)
+    const graphBefore = JSON.stringify(resumed.store.state('w').graph)
+    expect((await resumed.store.snapshot('w')).tasks.find((task) => task.id === first.id)?.seedanceDraft).toEqual(summary.seedanceDraft)
+    const input = { taskId: first.id, assetId: first.resultIds[0], resolution: '1080p' as const }, requestId = randomUUID()
+    const final = await resumed.generate('w', original.id, 3, requestId, false, false, undefined, input)
+    await wait(resumed, final.id, 'completed')
+    expect(sent[2]).toEqual({ key: 'Bearer key-7', body: { model: 'ep-channel-7', content: [
+      { type: 'draft_task', draft_task: { id: first.providerTaskId } }], resolution: '1080p', watermark: false } })
+    expect(final.snapshot.prompt).toBe('样片 A 的原始镜头')
+    expect(final.snapshot.params).toMatchObject({ seconds: 5, size: '1080p/9:16' })
+    expect(final.snapshot.params).not.toHaveProperty('draft')
+    expect((await resumed.store.snapshot('w')).tasks.find((task) => task.id === final.id)).not.toHaveProperty('seedanceDraft')
+    expect(JSON.stringify(resumed.store.state('w').graph)).toBe(graphBefore)
+    expect(await resumed.store.db.all('SELECT sql FROM sqlite_master ORDER BY name')).toEqual(ddl)
+    expect((await resumed.generate('w', original.id, 3, requestId, false, false, undefined, input)).id).toBe(final.id)
+    await expect(resumed.generate('w', original.id, 3, requestId, false, false, undefined, { ...input, taskId: second.id })).rejects.toMatchObject({ code: 'REQUEST_REUSED' })
+    await expect(resumed.generate('w', original.id, 3, randomUUID(), false, false, undefined, { ...input, assetId: randomUUID() })).rejects.toMatchObject({ code: 'DRAFT_SOURCE_INVALID' })
+    await expect(resumed.generate('w', original.id, 3, randomUUID(), false, false, undefined, { ...input, resolution: '4k' })).rejects.toMatchObject({ code: 'DRAFT_RESOLUTION_INVALID' })
+    await writeFile(join(root, 'task-http', `${first.id}-seedance.json`), JSON.stringify({ providerTaskId: first.providerTaskId, createdAt: Date.now() - 8 * 86400000 }))
+    await expect(resumed.generate('w', original.id, 3, randomUUID(), false, false, undefined, input)).rejects.toMatchObject({ code: 'DRAFT_EXPIRED' })
+    await writeFile(join(root, 'task-http', `${first.id}-seedance.json`), '{')
+    expect((await resumed.store.snapshot('w')).tasks.find((task) => task.id === first.id)?.seedanceDraft)
+      .toEqual({ finalResolutions: ['1080p'] })
+    await expect(resumed.generate('w', original.id, 3, randomUUID(), false, false, undefined, input)).rejects.toMatchObject({ code: 'DRAFT_EXPIRY_UNKNOWN' })
+    expect(sent).toHaveLength(3)
+  })
   it('submits empty reference/frame drafts as text generation and keeps idempotent task identity', async () => {
     const instance = await service(), generator = await node(instance, 6)
     const graph = instance.store.state('w').graph
@@ -370,5 +422,46 @@ describe('Seedance exact reference inspection and durable OSS tasks', () => {
     expect((await wait(resumed, accepted.id, 'completed')).resultIds).toEqual([outputs[0].id])
     expect(fetch).toHaveBeenCalledTimes(calls)
     expect(await resumed.store.readMedia(outputs[0].id, 1000000)).toEqual(output)
+  })
+})
+
+describe('Seedance draft capabilities and expiry', () => {
+  it('keeps draft identity and restores resolution, with channel-specific expiry and final output options', () => {
+    const params = { ...snapshot(6).params, size: '1080p/9:16' }
+    const draft = setSeedanceDraft(params, true)
+    expect(draft).toMatchObject({ draft: true, size: '480p/9:16', draftFinalResolution: '1080p' })
+    expect(setSeedanceDraft({ ...draft, size: '480p/1:1' }, false)).toEqual({ ...params, size: '1080p/1:1' })
+    expect(supportsSeedanceDraft(snapshot().model)).toBe(false)
+    expect(supportsSeedanceDraft({ protocol: 'seedance-video', model_id: 'doubao-seedance-2-5-flash-261115' })).toBe(false)
+    expect(() => validateGeneration({ ...snapshot(), params: { ...snapshot().params, draft: true } }, [])).toThrow('不支持样片')
+    expect(() => validateGeneration({ ...snapshot(6), params: { ...snapshot(6).params, draft: true } }, [])).toThrow('480p')
+    const now = Date.parse('2026-12-04T10:00:00+08:00')
+    expect(seedanceDraftExpiresAt(snapshot(6).model, now)).toBe(now + 7 * 86400000)
+    expect(seedanceDraftExpiresAt(snapshot(7).model, now)).toBe(now + 7 * 86400000)
+    expect(seedanceDraftExpiresAt(snapshot(11).model, now)).toBe(now + 14 * 86400000)
+    expect(seedanceDraftExpiresAt(snapshot(11).model, Date.parse('2026-10-27T10:00:00+08:00'))).toBe(Date.parse('2026-11-03T10:00:00+08:00'))
+    expect(seedanceFinalResolutions(snapshot(11).model)).toEqual(['1080p', '4k'])
+    expect(draftExpiryLabel(now, now)).toBe('已过期')
+    expect(draftExpiryLabel(now + 6 * 86400000 + 12 * 3600000, now)).toBe('6天12小时后过期')
+    expect(draftExpiryLabel(undefined, now)).toBe('有效期确认中')
+  })
+  it('does not prepare original media again for final output and rejects expired work before sending', async () => {
+    const input = snapshot(11)
+    const final: TaskSnapshot = { ...input, referenceIds: [randomUUID()], params: { ...input.params, videoMode: 'reference', size: '4k/16:9' },
+      seedanceDraftSource: { taskId: randomUUID(), assetId: randomUUID(), providerTaskId: 'cgt-source', expiresAt: Date.now() + 60000 } }
+    const fetch = vi.fn(async () => Response.json({ id: 'cgt-final' })), read = vi.fn(), inspect = vi.fn(), sign = vi.fn()
+    vi.stubGlobal('fetch', fetch)
+    const provider = new Providers({ readMedia: read, stagePath: (name) => name, inspectReference: inspect, modelReferenceUrl: sign },
+      { requestTimeoutMs: 1000, maxMediaBytes: 100000, maxReferenceBytes: 20000 }, new AbortController().signal)
+    const prepared = await provider.prepare(final, 'task')
+    await provider.submit(final, 'key', prepared)
+    expect(read).not.toHaveBeenCalled(); expect(inspect).not.toHaveBeenCalled(); expect(sign).not.toHaveBeenCalled()
+    expect(JSON.parse((fetch.mock.calls[0] as unknown as [string, RequestInit])[1].body as string)).toEqual({
+      model: input.model.endpoint_id, resolution: '4k', watermark: false,
+      content: [{ type: 'draft_task', draft_task: { id: 'cgt-source' } }],
+    })
+    final.seedanceDraftSource!.expiresAt = Date.now() - 1
+    await expect(provider.submit(final, 'key', prepared)).rejects.toMatchObject({ definitive: true })
+    expect(fetch).toHaveBeenCalledTimes(1)
   })
 })

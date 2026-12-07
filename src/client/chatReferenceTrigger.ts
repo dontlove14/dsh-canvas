@@ -2,9 +2,9 @@ import type { Context } from '@deepseek-ai/cordis'
 import { InputTriggerController, type InputTriggerSource, type InputTriggerControllerDeps, type TriggerGuard } from '@deepseek-ai/dsh-client-ui-input-trigger/client'
 import type { ChatReferenceChoices, ChatReferenceBrowse, ReferenceFolder } from '../shared/chatReferences'
 import { CHAT_REFERENCE_SOURCE, ChatReferenceSchema, referenceText } from '../shared/chatReferences'
-import { CANVAS_PRESET } from '../shared/agent'
 import type { CanvasApi } from './api'
 import type { CanvasPresentationClient } from './presentation'
+import { ChatReferenceAvailability } from './chatReferenceAvailability'
 
 /** Only the detection projection changes; editor offsets and native revision guards remain exact. */
 export function hashDetectionText(text: string, caret: number): string | undefined {
@@ -22,6 +22,7 @@ export function chatReferenceSource(sessionId: string, api: Pick<CanvasApi, 'ref
   type Step = { label: string; path: string; folderId?: string | null; browseCanvasId?: string; nodeId?: string; taskId?: string }
   let steps: Step[] = [], context = currentCanvas?.(), issued = new Set<string>(), discardedPath = ''
   let page: { cursor?: string; search: string; path: string } | undefined, pageSequence = 0
+  const hint = (name: string, description?: string) => [{ name, description, icon: 'session' as const }]
   const pathName = (name: string) => name.replace(/[/"#@\n\r]/g, (c) => ({ '/': '／', '"': '＂', '#': '＃', '@': '＠' }[c] ?? ' '))
   const browseValue = (next: Step[]) => JSON.stringify({ browse: next, context })
   const folderStep = (folder: ReferenceFolder): Step => ({ label: folder.name, path: `画布/${pathName(folder.name)}/`, folderId: folder.id })
@@ -46,6 +47,7 @@ export function chatReferenceSource(sessionId: string, api: Pick<CanvasApi, 'ref
     async candidates(_session, { query, signal }) {
       if (!available()) return []
       sync(query)
+      if (currentCanvas && !context) return hint('请先打开需要协同的画布', '打开画布后即可读取；编辑时由 Agent 发起授权卡片')
       const captured = context, scope = steps.at(-1), search = query.slice(page?.path.length ?? scope?.path.length ?? discardedPath.length)
       if (page && page.search !== search) { page.search = search; page.cursor = undefined }
       const browse: ChatReferenceBrowse = { ...(currentCanvas ? { currentCanvasId: captured } : {}),
@@ -60,15 +62,19 @@ export function chatReferenceSource(sessionId: string, api: Pick<CanvasApi, 'ref
         signal.throwIfAborted()
         choices = await api.referenceChoices(sessionId, search, signal, browse)
       } catch (error) {
-        if ((error as { status?: number }).status === 403) return []
+        signal.throwIfAborted()
+        if ((error as { status?: number }).status === 403) return hint('当前画布读取权限不可用', '请重新打开需要协同的画布，或让 Agent 发起读取授权')
         if (page?.cursor && (error as { code?: string }).code === 'REFERENCE_STALE') {
           page.cursor = undefined
           const { cursor: _cursor, ...restart } = browse
-          choices = await api.referenceChoices(sessionId, search, signal, restart)
-        } else throw error
+          try { choices = await api.referenceChoices(sessionId, search, signal, restart) }
+          catch { signal.throwIfAborted(); return hint('画布引用暂时无法加载', '请稍后重新输入 #') }
+        } else return hint('画布引用暂时无法加载', '请稍后重新输入 #')
       }
       signal.throwIfAborted()
       if (!available() || !choices.preset || captured !== currentCanvas?.()) return []
+      if (captured && choices.currentCanvasId === null && !choices.folders?.length)
+        return hint('当前画布读取权限不可用', '请重新打开需要协同的画布，或让 Agent 发起读取授权')
       const media = choices.media.map((item) => ({ name: item.label, description: item.description, icon: 'file' as const,
         section: item.section, value: JSON.stringify(item.ref) }))
       const matches = (name: string) => !search || name.toLocaleLowerCase().includes(search.toLocaleLowerCase())
@@ -111,7 +117,7 @@ export function chatReferenceSource(sessionId: string, api: Pick<CanvasApi, 'ref
           ]),
       ]
       issued = new Set(results.flatMap((item) => item.value ? [item.value] : []))
-      return results
+      return results.length ? results : hint('没有可引用的节点或素材')
     },
     onPick({ candidate, action }) {
       if (!available() || !candidate.value) return
@@ -136,7 +142,7 @@ export function chatReferenceSource(sessionId: string, api: Pick<CanvasApi, 'ref
       serialize: async (ref, signal) => {
         const check = () => {
           signal.throwIfAborted()
-          if (!available()) throw new Error('请切换到「无限画布」预设后发送 # 引用')
+          if (!available()) throw new Error('当前预设尚未挂载画布能力，请切换后发送 # 引用')
         }
         check()
         const parsed = ChatReferenceSchema.parse(JSON.parse(ref))
@@ -213,7 +219,9 @@ export function hashController(original: InputTriggerController, deps: InputTrig
     notify(); watchers.clear()
   } }
 }
-export function installChatReferenceTrigger(ctx: Context, api: CanvasApi, presentation?: CanvasPresentationClient) {
+export function installChatReferenceTrigger(ctx: Context, api: CanvasApi, presentation?: CanvasPresentationClient,
+  sharedAvailability?: ChatReferenceAvailability) {
+  const availability = sharedAvailability ?? new ChatReferenceAvailability(api)
   const service = ctx.inputTriggers, original = service.sessionOf, adapters = new Map<object, ReturnType<typeof hashController>>()
   const resolve = (actx: Context) => {
     const native = original.call(service, actx)
@@ -223,21 +231,37 @@ export function installChatReferenceTrigger(ctx: Context, api: CanvasApi, presen
     let adapter = adapters.get(binding)
     if (!adapter) {
       const preset = binding.session.projections.faceOf('agentPreset')
-      const available = () => ctx.sessions.binding(binding.sessionId) === binding && preset.getSnapshot() === CANVAS_PRESET
+      const available = () => ctx.sessions.binding(binding.sessionId) === binding && availability.available(binding.sessionId, preset.getSnapshot())
       const created = hashController(native, { actx: binding.ctx, sessionId: binding.sessionId, roster: { all: () => [], sources: () => [] } },
         chatReferenceSource(binding.sessionId, api, available, presentation ? () => presentation.currentCanvas(binding.sessionId) : undefined,
           presentation ? (canvasId, signal) => presentation.prepareReference(canvasId, signal) : undefined), available)
-      const off = preset.subscribe(created.refreshAvailability)
+      let offAvailability = () => {}
+      let watchedPreset: unknown = Symbol('initial')
+      const watch = () => {
+        const next = preset.getSnapshot()
+        if (watchedPreset === next) return
+        watchedPreset = next
+        offAvailability()
+        offAvailability = availability.subscribe(binding.sessionId, next, () => {
+          created.refreshContext(); created.refreshAvailability()
+        })
+        created.refreshContext()
+        created.refreshAvailability()
+      }
+      const off = preset.subscribe(watch)
+      watch()
       let canvas = presentation?.currentCanvas(binding.sessionId)
+      let opened = presentation?.openedCanvas(binding.sessionId)
       const offViews = presentation?.subscribeViews(() => {
         const next = presentation.currentCanvas(binding.sessionId)
-        if (canvas === next) return
-        canvas = next; created.refreshContext()
+        const ready = presentation.openedCanvas(binding.sessionId)
+        if (canvas === next && opened === ready) return
+        canvas = next; opened = ready; created.refreshContext()
       })
       let disposed = false
       adapter = { ...created, dispose: () => {
         if (disposed) return
-        disposed = true; off(); offViews?.(); created.dispose()
+        disposed = true; off(); offAvailability(); offViews?.(); created.dispose()
       } }
       adapters.set(binding, adapter)
       const owned = adapter
@@ -250,5 +274,6 @@ export function installChatReferenceTrigger(ctx: Context, api: CanvasApi, presen
     if (service.sessionOf === resolve) service.sessionOf = original
     for (const adapter of adapters.values()) adapter.dispose()
     adapters.clear()
+    if (!sharedAvailability) availability.dispose()
   }
 }

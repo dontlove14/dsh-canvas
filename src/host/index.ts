@@ -11,6 +11,7 @@ import { HarnessVault } from './credentials'
 import { CanvasAgentCoordinator } from './agent/coordinator'
 import { DEFAULT_IMAGE_REQUEST_TIMEOUT_MS } from './providers'
 import { agentSpaceAssets } from './agentSpaceAssets'
+import { CanvasOperators } from './canvasApi/service'
 
 export const name = 'dsh-canvas'
 export const inject = ['connection', 'credentials', 'agents', 'llm', 'sessionController', 'agentPresets', 'workingDirectory']
@@ -34,9 +35,11 @@ export async function apply(ctx: Context, input: Partial<Config> = {}): Promise<
   service.agentControl = coordinator
   service.runtime.dispatchGate = (taskId, operation) => coordinator.dispatch(taskId, operation)
   await service.init()
+  const operators = new CanvasOperators(ctx, coordinator)
+  await operators.init()
   coordinator.installModelSelectionGuard()
   coordinator.installPresetRosterGuard()
-  ctx.effect(() => async () => { coordinator.presentation.close(); await coordinator.drain(); await coordinator.collaboration.close(); await service.close() })
+  ctx.effect(() => async () => { await operators.close(); coordinator.presentation.close(); await coordinator.drain(); await coordinator.collaboration.close(); await service.close() })
   for (const route of routeDefinitions) ctx.effect(() => ctx.connection.fetch.register({
     path: `/${V2_ROOT}/${route.suffix}`,
     methods: route.methods,

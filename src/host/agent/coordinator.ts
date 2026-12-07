@@ -28,6 +28,7 @@ import { AgentHandoffStore } from './handoffStore'
 import { CreativeStages } from './stages'
 import { AgentWorkspace } from './workspace'
 import { AgentScenes } from './scenes'
+import type { CanvasOperators } from '../canvasApi/service'
 
 declare module '@deepseek-ai/cordis' { interface Context { canvasAgent: CanvasAgentCoordinator } }
 const internalPresets = new Set(INTERNAL_CANVAS_PRESETS)
@@ -35,6 +36,11 @@ export interface AgentMember { agent: Agent; role: 'main' | 'executor' | Special
 export interface CreativeBinding { projectId: string; taskId: string; sourceIds: string[]; artifactIds: string[]; nodeIds: string[]; assetIds: string[]; skillNames?: string[]; planningModels?: PlanningModel[]; handoffRefs?: Array<{ refId: string; taskId: string }> }
 /** All foreground writes and paid dispatch admissions share one commit queue. */
 export class CanvasAgentCoordinator extends Service {
+  operators?: CanvasOperators
+  private settling = new Set<string>()
+  isSettling(canvasId: string) { return this.settling.has(canvasId) }
+  holdOutcome(canvasId: string) { this.settling.add(canvasId); this.presentation.changed(); this.executionScheduler.changed() }
+  clearOutcome(canvasId: string) { this.settling.delete(canvasId); this.presentation.changed(); this.executionScheduler.changed() }
   readonly ledger: AgentLedger
   readonly presentation: AgentPresentation
   readonly chatReferences: CanvasChatReferences
@@ -76,7 +82,8 @@ export class CanvasAgentCoordinator extends Service {
     this.generationModels = new AgentModelSelection(() => canvas.store.listModels())
     this.chatReferences = new CanvasChatReferences(ctx, this)
     this.presentation = new AgentPresentation(canvas.config.dataDir, (id) => this.control(id),
-      (id) => ctx.agents.get(id as SessionId)?.status === 'running')
+      (id) => this.operators?.isExternal(id) ? this.operators.running(id) : ctx.agents.get(id as SessionId)?.status === 'running',
+      (id) => this.operators?.isExternal(id) ?? false)
     ctx.effect(() => ctx.root.on('agent/status', ({ agent }) => {
       if (this.members.get(agent.id)?.role === 'main') {
         if (agent.status === 'running') this.handoffs.activate(agent.id)
@@ -435,6 +442,8 @@ export class CanvasAgentCoordinator extends Service {
     const c = this.control(canvasId)
     // Revoke synchronously before cancellation hooks or other awaited work.
     this.ledger.setControl({ ...c, mode: 'manual', epoch: c.epoch + 1, updatedAt: Date.now(), reason })
+    this.settling.add(canvasId)
+    this.operators?.suspend(canvasId, c.sessionId)
     this.presentation.changed()
     this.executionScheduler.changed()
     if (c.sessionId) {
@@ -448,6 +457,8 @@ export class CanvasAgentCoordinator extends Service {
       const snapshot = await this.canvas.store.snapshot(canvasId)
       this.ledger.setHandoff(canvasId, hash(snapshot.graph), reason, snapshot.graph)
       await this.ledger.persist()
+      if (!this.operators?.unresolved(canvasId)) this.settling.delete(canvasId)
+      this.presentation.changed()
       return this.control(canvasId)
     })
   }
@@ -504,10 +515,10 @@ export class CanvasAgentCoordinator extends Service {
   async manual(request: Request, operation: () => Promise<Response>) {
     if (request.method !== 'POST') return operation()
     const url = new URL(request.url), suffix = url.pathname.split('/').at(-1)!
-    if (['media-urls', 'settings-secret', 'agent-control', 'agent-view', 'agent-presence', 'agent-presentation-ack', 'agent-reference-resolve'].includes(suffix)) return operation()
+    if (['media-urls', 'settings-secret', 'agent-control', 'operator-control', 'agent-view', 'agent-presence', 'agent-presentation-ack', 'agent-reference-resolve'].includes(suffix)) return operation()
     return this.serial(async () => {
       const canvasId = url.searchParams.get('canvas') ?? url.searchParams.get('workspace')
-      const locked = canvasId ? this.control(canvasId).mode === 'agent' : this.ledger.controls().some((c) => c.mode === 'agent')
+      const locked = canvasId ? this.control(canvasId).mode === 'agent' || this.isSettling(canvasId) : this.ledger.controls().some((c) => c.mode === 'agent') || this.settling.size > 0
       if (locked) return Response.json({ error: 'Agent 正在操作，请先点击人工接管', code: 'CANVAS_READ_ONLY' }, { status: 409 })
       return operation()
     })

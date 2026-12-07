@@ -15,7 +15,7 @@ import type { ProviderExchangeStep } from '../shared/taskDiagnostics'
 export class ProviderFailure extends Error {
   constructor(message: string, readonly definitive: boolean) { super(message) }
 }
-export interface ProviderResult { id?: string; status: 'queued' | 'generating' | 'completed' | 'failed'; progress?: number; outputs?: Output[]; error?: string; errorCode?: string }
+export interface ProviderResult { id?: string; status: 'queued' | 'generating' | 'completed' | 'failed'; progress?: number; outputs?: Output[]; error?: string; errorCode?: string; providerCreatedAt?: number }
 export const DEFAULT_IMAGE_REQUEST_TIMEOUT_MS = 600000
 export interface ProviderOptions { requestTimeoutMs: number; imageRequestTimeoutMs?: number; maxMediaBytes: number; maxReferenceBytes: number }
 export interface MediaReader extends ProviderExchangeWriter {
@@ -91,6 +91,10 @@ export class Providers {
     return jsonResponse(response, Math.ceil(this.options.maxMediaBytes * 1.4) + 1024 * 1024)
   }
   async prepare(snapshot: AnyTaskSnapshot, taskId?: string): Promise<PreparedReferences> {
+    if ('seedanceDraftSource' in snapshot && snapshot.seedanceDraftSource) {
+      validateGeneration(snapshot, [])
+      return new Map<string, VideoReference>()
+    }
     if (isTtsSnapshot(snapshot)) {
       validateTtsReferences(snapshot.params, snapshot.referenceIds.map(() => ({ kind: 'audio' })))
       const references = new Map<string, Buffer>()
@@ -338,11 +342,15 @@ export class Providers {
     const needsEndpoint = seedanceRequiresEndpoint(model)
     if (!builtinDefinition(model) || !key || (needsEndpoint ? !/^ep-[a-zA-Z0-9-]+$/.test(model.endpoint_id ?? '') : !!model.endpoint_id))
       throw new ProviderFailure('请前往设置页面配置模型', true)
-    try { validateGeneration(snapshot, referenceIds.map((id) => references.get(id)!.asset)) }
+    try { validateGeneration(snapshot, snapshot.seedanceDraftSource ? [] : referenceIds.map((id) => references.get(id)!.asset)) }
     catch (error) { throw new ProviderFailure(error instanceof Error ? error.message : '视频参数或参考素材无效', true) }
-    const content: Array<Record<string, unknown>> = [{ type: 'text', text: prompt }]
+    if (snapshot.seedanceDraftSource && Date.now() >= snapshot.seedanceDraftSource.expiresAt)
+      throw new ProviderFailure('样片已过期，请重新生成样片', true)
+    const content: Array<Record<string, unknown>> = snapshot.seedanceDraftSource
+      ? [{ type: 'draft_task', draft_task: { id: snapshot.seedanceDraftSource.providerTaskId } }]
+      : [{ type: 'text', text: prompt }]
     const mode = params.videoMode ?? 'text'
-    for (const id of referenceIds) {
+    for (const id of snapshot.seedanceDraftSource ? [] : referenceIds) {
       const reference = references.get(id)
       if (!reference) throw new ProviderFailure('视频参考素材未准备完成', true)
       if (reference.approvedAsset) {
@@ -360,9 +368,10 @@ export class Providers {
     const [resolution, ratio] = params.size.split('/')
     const body = await this.request(endpoint(model.api_base, 'contents/generations/tasks'), key, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
-        model: needsEndpoint ? model.endpoint_id : model.model_id, content, resolution, ratio, duration: params.seconds,
-        generate_audio: params.generateAudio ?? true, watermark: false,
-        ...(model.model_id.includes('-2-5-') && mode === 'reference' ? { omni_reference_task_type: 'reference' } : {}),
+        model: needsEndpoint ? model.endpoint_id : model.model_id, content, resolution, watermark: false,
+        ...(!snapshot.seedanceDraftSource ? { ratio, duration: params.seconds, generate_audio: params.generateAudio ?? true,
+          ...(params.draft ? { draft: true } : {}),
+          ...(model.model_id.includes('-2-5-') && mode === 'reference' ? { omni_reference_task_type: 'reference' } : {}) } : {}),
       }),
     })
     if (body.error) return { status: 'failed', error: typeof body.error.message === 'string' ? body.error.message : 'Seedance 提交失败',
@@ -581,12 +590,14 @@ export class Providers {
     if (status === 'failed') return { id: body.id, status, error: typeof body.error?.message === 'string' ? body.error.message
       : body.status === 'expired' ? 'Seedance 任务已过期' : body.status === 'cancelled' ? 'Seedance 任务已取消' : 'Seedance 视频生成失败',
       errorCode: typeof body.error?.code === 'string' ? body.error.code.slice(0, 160) : `SEEDANCE_${String(body.status).toUpperCase()}` }
-    if (status !== 'completed') return { id: body.id, status }
+    const creation = typeof body.created_at === 'number' && Number.isFinite(body.created_at) && body.created_at > 0
+      ? { providerCreatedAt: body.created_at * 1000 } : {}
+    if (status !== 'completed') return { id: body.id, status, ...creation }
     let url: URL
     try { url = new URL(body.content?.video_url) } catch { throw new ProviderFailure('Seedance 成功任务没有返回有效视频地址', false) }
     if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password)
       throw new ProviderFailure('Seedance 返回的视频地址无效', false)
-    return { id: body.id, status, outputs: [{ id: randomUUID(), mime: 'video/mp4', filename: 'generated-video.mp4', url: url.href,
+    return { id: body.id, status, ...creation, outputs: [{ id: randomUUID(), mime: 'video/mp4', filename: 'generated-video.mp4', url: url.href,
       authenticated: false }] }
   }
   private videoResult(body: Record<string, any>, base: string, expectedId?: string): ProviderResult {

@@ -13,6 +13,9 @@ import { SignedImage } from './SignedMedia'
 import { observeVisibility } from './observeVisibility'
 import { NodeLoading, NodeLoadingBoundary, useNodeMediaLoading } from './NodeLoading'
 import { ReviewButton } from './ReviewControls'
+import { SeedanceDraftControls, SeedanceFinalizeButton } from './SeedanceDraftControls'
+import { ResultToolbar } from './ResultToolbar'
+import { ActionIcon } from './ResourceNode'
 
 export function GenerationGlyph({ video = false }: { video?: boolean }) {
   return <svg width="44" height="44" viewBox="0 0 48 48" fill="currentColor" aria-hidden="true">
@@ -34,16 +37,18 @@ function GenerationNodeBody({ node, asset, results, task, selected, expanded, ap
   onSize: (id: string, width: number, height: number) => void
 }) {
   const [dimensions, setDimensions] = useState<{ id: string; width: number; height: number } | null>(null)
-  const actionsVisible = useNodeActions(node.id, selected, true)
+  const actionsVisible = useNodeActions(node.id, selected)
   const displayAsset = asset && dimensions?.id === asset.id ? { ...asset, width: dimensions.width, height: dimensions.height } : asset
   const size = generationFrame(displayAsset, results.length, expanded)
   const internals = useUpdateNodeInternals()
   const [playingAsset, setPlayingAsset] = useState<string | null>(null)
+  const [activeResult, setActiveResult] = useState<string | null>(null)
   const geometry = JSON.stringify([expanded, asset?.id, size, expanded ? results.map((item) => item.id) : []])
   useEffect(() => {
     onSize(node.id, size.width, size.height); internals(node.id)
   }, [node.id, size.width, size.height, geometry, onSize, internals])
   useEffect(() => { setPlayingAsset(null); onStop(node.id) }, [expanded, asset?.id, node.id, onStop])
+  useEffect(() => { setActiveResult(null) }, [expanded])
   const shown = expanded ? results : asset ? [asset] : []
   return <article className={`dc-node dc-generation-node ${asset ? 'has-result' : ''} ${selected ? 'selected' : ''} ${expanded ? 'expanded' : ''} ${results.length > 1 && !expanded ? 'stacked' : ''}`}
     style={{ width: size.width, height: size.height }}>
@@ -55,27 +60,36 @@ function GenerationNodeBody({ node, asset, results, task, selected, expanded, ap
       </div>)}
     {!asset ? <div className="dc-generation-empty"><GenerationGlyph video={node.kind === 'video-generation'} /></div>
       : <div className="dc-generation-grid" style={{ gridTemplateColumns: `repeat(${size.columns}, ${size.cell.width}px)` }}>
-        {shown.map((item, index) => <div key={item.id} className={`dc-generation-cell ${item.id === asset.id ? 'main' : ''}`} data-asset-id={item.id} style={{ width: size.cell.width, height: size.cell.height }}>
+        {shown.map((item, index) => <div key={item.id} className={`dc-generation-cell ${item.id === asset.id ? 'main' : ''}`} data-asset-id={item.id}
+          style={{ width: size.cell.width, height: size.cell.height }}
+          onClick={(event) => { if (!event.shiftKey && !event.metaKey && !event.ctrlKey) setActiveResult(item.id) }}>
           <ResultMedia asset={item} api={api} workspace={workspace} playing={playing && selected && (expanded ? playingAsset === item.id : true)}
             onPlay={() => { setPlayingAsset(item.id); onPlay(node.id) }} onStop={() => onStop(node.id)} onOpen={() => onOpen(item)}
             onDimensions={(width, height) => { if (item.id === asset.id) setDimensions((current) => current?.id === item.id && current.width === width && current.height === height ? current : { id: item.id, width, height }) }} />
-          {expanded ? <>
+          <SeedanceDraftControls task={task} asset={item} />
+          <ResultToolbar nodeId={node.id} assetId={item.id} visible={actionsVisible && (!expanded || activeResult === item.id)}
+            anchor={expanded ? { position: { x: node.position.x + index % size.columns * (size.cell.width + 10),
+              y: node.position.y + Math.floor(index / size.columns) * (size.cell.height + 10) }, size: size.cell } : undefined}>
+              {selected && <SeedanceFinalizeButton task={task} asset={item} />}
+              {expanded ? <>
+                {item.id === asset.id && <ReviewButton asset={item} />}
+                <UiButton title="下载原文件" aria-label="下载原文件" onClick={() => download(api, workspace, item)}><ActionIcon action="download" /></UiButton>
+                <UiButton title="放大查看" aria-label="放大查看" onClick={() => onOpen(item)}><ActionIcon action="expand" /></UiButton>
+                {item.id !== asset.id && <UiButton className="dc-toolbar-label" onClick={() => onResult(node.id, item.id)}>设为主图</UiButton>}
+                <UiButton title="收起" aria-label="收起" onClick={() => onExpand(node.id)}><ExpandGlyph collapse /></UiButton>
+              </> : <>
+                <ReviewButton asset={item} />
+                <UiButton title="下载原文件" aria-label="下载原文件" onClick={() => download(api, workspace, item)}><ActionIcon action="download" /></UiButton>
+                <UiButton title="查看原文件" aria-label="查看原文件" onClick={() => onOpen(item)}><ActionIcon action="expand" /></UiButton>
+                {results.length > 1 && <UiButton title="展开生成结果" aria-label={`展开 ${results.length} 个生成结果`} onClick={() => onExpand(node.id)}>
+                  <ExpandGlyph /><span>{results.length}</span>
+                </UiButton>}
+              </>}
+          </ResultToolbar>
+          {expanded && <>
             <span className="dc-result-index">{index + 1}{item.id === asset.id ? ' · 主图' : ''}</span>
-            {actionsVisible && <div className="dc-group-actions nodrag nopan nowheel" onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()}>
-              {item.id === asset.id && <ReviewButton asset={item} />}
-              <UiButton onClick={() => download(api, workspace, item)}>↓ 下载</UiButton>
-              {item.id !== asset.id && <UiButton onClick={() => onResult(node.id, item.id)}>设为主图</UiButton>}
-              {index === size.collapseIndex && <UiButton onClick={() => onExpand(node.id)}><ExpandGlyph collapse />收起</UiButton>}
-            </div>}
             {item.id === asset.id && <><CanvasHandle type="target" /><CanvasHandle type="source" /></>}
-          </> : actionsVisible && <div className="dc-group-actions nodrag nopan nowheel" onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()}>
-            <ReviewButton asset={item} />
-            {results.length === 1 && <UiButton title="下载原文件" aria-label="下载原文件" onClick={() => download(api, workspace, item)}>↓</UiButton>}
-            {results.length === 1 && <UiButton title="查看原文件" aria-label="查看原文件" onClick={() => onOpen(item)}><ExpandGlyph /></UiButton>}
-            {results.length > 1 && <UiButton title="展开生成结果" aria-label={`展开 ${results.length} 个生成结果`} onClick={() => onExpand(node.id)}>
-              <ExpandGlyph /><span>{results.length}</span>
-            </UiButton>}
-          </div>}
+          </>}
         </div>)}
       </div>}
     <NodeLoading task={task} title={node.title} />

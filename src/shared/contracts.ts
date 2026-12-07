@@ -3,6 +3,7 @@ import { resolvePrompt } from './promptMentions'
 import { GPT_IMAGE_SIZES, IMAGE_BACKGROUNDS, IMAGE_QUALITIES, isGptImage25, bananaSizePresets, seedreamSizePresets, seedanceSizePresets, seedanceLimits, SEEDANCE_VIDEO_MODES, isMultimodalVideo, wanSizePresets, WAN_VIDEO_LIMITS, minimaxSizePresets, MINIMAX_VIDEO_LIMITS, KLING_VIDEO_MODES, klingSizePresets, type ImageSizePreset } from './modelCatalog'
 import { validateVideoInputs } from './video'
 import { resolveKlingPrompt, validateKlingPrompt } from './kling'
+import { supportsSeedanceDraft, seedanceFinalResolutions } from './seedanceDraft'
 
 export const PLUGIN_ID = 'dsh-canvas'
 export const API_ROOT = 'api/canvas'
@@ -150,6 +151,8 @@ export const GenerationParamsSchema = z.object({
   firstFrameId: IdSchema.optional(),
   lastFrameId: IdSchema.optional(),
   generateAudio: z.boolean().optional(),
+  draft: z.boolean().optional(),
+  draftFinalResolution: z.string().max(16).optional(),
   klingReferenceRoles: z.record(IdSchema, z.enum(['refer_image', 'first_frame', 'middle_frame', 'last_frame', 'feature_video', 'base_video']))
     .refine((roles) => Object.keys(roles).length <= 15, 'Kling 最多设置15份素材用途').optional(),
 }).strict()
@@ -280,6 +283,10 @@ export const TaskSnapshotSchema = z.object({
   prompt: z.string().max(32000),
   params: GenerationParamsSchema,
   referenceIds: z.array(IdSchema),
+  seedanceDraftSource: z.object({
+    taskId: IdSchema, assetId: IdSchema, providerTaskId: z.string().min(1).max(512),
+    expiresAt: z.number().finite().positive(),
+  }).strict().optional(),
 }).strict()
 export type TaskSnapshot = z.infer<typeof TaskSnapshotSchema>
 export const TtsTaskSnapshotSchema = z.object({
@@ -344,6 +351,18 @@ export function validateGeneration(snapshot: TaskSnapshot, assets: readonly Asse
   validateWithCapabilities(snapshot, assets, capabilitiesFor(snapshot.model))
 }
 export function validateWithCapabilities(snapshot: TaskSnapshot, assets: readonly Asset[], caps: ModelCapabilities): void {
+  if (snapshot.seedanceDraftSource) {
+    if (!supportsSeedanceDraft(snapshot.model) || snapshot.params.draft
+      || snapshot.params.n !== 1 || !seedanceFinalResolutions(snapshot.model).includes(snapshot.params.size.split('/')[0]))
+      throw new Error('样片成片参数无效')
+    return
+  }
+  if (snapshot.params.draft !== undefined || snapshot.params.draftFinalResolution !== undefined) {
+    if (!supportsSeedanceDraft(snapshot.model)) throw new Error('当前模型不支持样片')
+    if (snapshot.params.draft && !snapshot.params.size.startsWith('480p/')) throw new Error('样片仅支持480p分辨率')
+    if (snapshot.params.draftFinalResolution && !caps.sizes.some((size) => size.startsWith(`${snapshot.params.draftFinalResolution}/`)))
+      throw new Error('成片分辨率无效')
+  }
   if (!snapshot.prompt.trim()) throw new Error('请输入提示词')
   resolvePrompt(snapshot.prompt, snapshot.referenceIds, assets)
   if (!caps.sizes.includes(snapshot.params.size)) throw new Error('请选择当前模型支持的尺寸')

@@ -60,6 +60,16 @@ await build({
   } }],
 })
 await cp('src/host/agent/skills', 'lib/agent-skills', { recursive: true, filter: (path) => !/\.(?:ts|json)$/.test(path) })
+await build({
+  entryPoints: ['src/host/canvasApi/preset.ts'], outfile: 'lib/canvas-api-preset.js', bundle: true, platform: 'node', format: 'esm',
+  target: 'node22', packages: 'external', sourcemap: true,
+  plugins: [{ name: 'canvas-api-skill-text', setup(builder) {
+    builder.onResolve({ filter: /\.md\?raw$/ }, (args) => ({ path: resolve(args.resolveDir, args.path.slice(0, -4)), namespace: 'skill-text' }))
+    builder.onLoad({ filter: /.*/, namespace: 'skill-text' }, async (args) => ({ contents: await readFile(args.path, 'utf8'), loader: 'text' }))
+  } }],
+})
+await cp('src/host/canvasApi/skills', 'lib/canvas-api-skills', { recursive: true })
+await writeAgentSkillIdentity('lib/canvas-api-skills', JSON.parse(await readFile('package.json', 'utf8')).version, 1)
 await writeAgentSkillIdentity('lib/agent-skills', JSON.parse(await readFile('package.json', 'utf8')).version)
 // Bundling places Database's import.meta.url in lib/index.js.
 await copyFile('src/host/persistence/worker.mjs', 'lib/worker.mjs')

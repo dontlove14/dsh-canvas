@@ -10,7 +10,7 @@ import { Database, sql, hash, type Statement, type SqlValue } from './persistenc
 import { LocalVault, atomicJson, type CredentialVault } from './credentials'
 import { pathKey, receive, safeName, extension } from './media/files'
 import { NameSchema, TaskSearchQuerySchema, type TaskSearchQuery, type TaskPage, type Catalog, type CanvasSnapshot, type TaskDetail, type TaskSummary } from '../shared/v2'
-import { ModelRecordSchema, WorkspaceStateSchema, emptyGraph, capabilitiesFor, BUSY_STATUSES,
+import { IdSchema, ModelRecordSchema, WorkspaceStateSchema, emptyGraph, capabilitiesFor, BUSY_STATUSES,
   type ModelRecord, type ModelInput, type PublicModel, type WorkspaceState, type Asset, type MediaKind, type Task } from '../shared/contracts'
 import { maskSecret, SettingSecretRequestSchema, type SettingSecretRequest } from '../shared/settingSecrets'
 import { isMockModel } from '../shared/mockModels'
@@ -22,6 +22,8 @@ import { ObjectStorage } from './object-storage/service'
 import type { StorageFactory, StorageRecord, StorageCredentials } from './object-storage/types'
 import { formatProviderExchange, redactDiagnosticText, type ProviderExchange, type ProviderExchangeStep } from '../shared/taskDiagnostics'
 import { canAskTaskAgent, exchangeFailureEvidence, safeFailureText, type FailureExchangeEvidence, type TaskFailureEvidence } from '../shared/taskFailure'
+import { supportsSeedanceDraft, seedanceDraftExpiresAt, seedanceFinalResolutions } from '../shared/seedanceDraft'
+import type { SeedanceDraftInfo } from '../shared/v2'
 
 const TtsConfigSchema = z.object({
   endpoint: TtsSettingsInputSchema.shape.endpoint, revision: z.number().int().positive(),
@@ -159,6 +161,15 @@ export class SqliteStore {
   }
   state(id: string): WorkspaceState {
     return structuredClone(this.states.get(id) ?? { version: 1, workspaceId: id, graphRevision: 0, graph: emptyGraph(), assets: [], tasks: [], updatedAt: Date.now() })
+  }
+  /** A lost Worker reply can leave the cache behind an already committed transaction. Read SQL only; never replay. */
+  reloadCommitted(id: string): Promise<WorkspaceState> {
+    return this.serial(async () => {
+      if (!await this.db.get('SELECT id FROM canvases WHERE id=? AND owner_id=? AND deleted_at IS NULL', [id, this.owner]))
+        throw new CanvasError('画布不存在或不可访问', 404, 'REFERENCE_INVALID')
+      await this.load()
+      return this.state(id)
+    })
   }
   allStates(): WorkspaceState[] { return [...this.states.values()].map((s) => structuredClone(s)) }
   pendingTasks(): Task[] { return this.allStates().flatMap((s) => s.tasks.filter((t) => BUSY_STATUSES.has(t.status))) }
@@ -348,7 +359,7 @@ export class SqliteStore {
         steps.push(sql('INSERT INTO task_details(task_id,request_id,request_hash,snapshot_json,credential_ref,phase,external_task_id,updated_at) VALUES(?,?,?,?,?,?,?,?)', [task.id, task.id, hash(task.snapshot), JSON.stringify(task.snapshot), ref, 'submit', task.providerTaskId ?? null, now]))
         const storage = await this.currentStorageTarget(id)
         steps.push(sql('INSERT INTO storage_targets VALUES(?,?,?)', [task.id, id, storage]))
-        for (const [i, assetId] of task.snapshot.referenceIds.entries()) {
+        for (const [i, assetId] of ('seedanceDraftSource' in task.snapshot && task.snapshot.seedanceDraftSource ? [] : task.snapshot.referenceIds).entries()) {
           const locator = await this.locator(id, assetId)
           const record = await this.storageRecord(locator.providerId)
           locator.credentialRef = record.readCredentialRef ?? record.credentialRef
@@ -394,8 +405,7 @@ export class SqliteStore {
       const imports = await this.db.all("SELECT * FROM task_catalog WHERE canvas_id=? AND kind='import' ORDER BY queue_seq", [id])
       const requests = await this.db.all('SELECT d.task_id,d.request_id FROM task_details d JOIN task_catalog c ON c.id=d.task_id WHERE c.canvas_id=?', [id])
       const requestIds = new Map<string, string>(requests.map((item) => [item.task_id, item.request_id]))
-      const tasks: TaskSummary[] = state.tasks.map(({ snapshot: _s, error: _e, providerTaskId: _p, ...summary }) =>
-        ({ ...summary, requestId: requestIds.get(summary.id) }))
+      const tasks: TaskSummary[] = await Promise.all(state.tasks.map((task) => this.taskSummary(task, requestIds.get(task.id))))
       for (const item of imports) tasks.push({ id: item.id, nodeId: item.node_id, workspaceId: id, status: statusFromDb[item.status], progress: item.progress ?? undefined, resultIds: [], createdAt: item.created_at, updatedAt: item.updated_at })
       tasks.sort((a, b) => a.createdAt - b.createdAt)
       return { ...state, tasks, commitHash: row.commit_hash,
@@ -755,6 +765,29 @@ export class SqliteStore {
     await atomicJson(path, exchange)
     // Keep a compact projection so diagnosis never reads a large request/media body.
     await atomicJson(join(this.root, 'task-http', `${z.string().uuid().parse(id)}-evidence-${exchange.step}.json`), exchangeFailureEvidence(exchange))
+  }
+  async recordSeedanceCreation(id: string, providerTaskId: string, createdAt: number): Promise<void> {
+    if (!Number.isFinite(createdAt) || createdAt <= 0) return
+    const path = join(this.root, 'task-http', `${IdSchema.parse(id)}-seedance.json`)
+    const old = await this.readJson(`task-http/${id}-seedance.json`, null)
+    if (old && (old.providerTaskId !== providerTaskId || old.createdAt !== createdAt))
+      throw new CanvasError('样片创建时间回执不一致', 409, 'DRAFT_RECEIPT_CONFLICT')
+    await mkdir(join(this.root, 'task-http'), { recursive: true, mode: 0o700 })
+    await atomicJson(path, { providerTaskId, createdAt })
+  }
+  async seedanceDraftInfo(task: Task): Promise<SeedanceDraftInfo | undefined> {
+    if (!supportsSeedanceDraft(task.snapshot.model) || !('draft' in task.snapshot.params) || !task.snapshot.params.draft) return
+    // Missing or unreadable expiry evidence closes finalization, without hiding the canvas.
+    const record = await this.readJson(`task-http/${IdSchema.parse(task.id)}-seedance.json`, null).catch(() => null)
+    const createdAt = record?.providerTaskId === task.providerTaskId && Number.isFinite(record?.createdAt) && record.createdAt > 0
+      ? record.createdAt as number : undefined
+    return { finalResolutions: [...seedanceFinalResolutions(task.snapshot.model)],
+      ...(createdAt ? { createdAt, expiresAt: seedanceDraftExpiresAt(task.snapshot.model, createdAt) } : {}) }
+  }
+  async taskSummary(task: Task, requestId?: string): Promise<TaskSummary> {
+    const { snapshot: _s, providerTaskId: _p, error: _e, ...summary } = task
+    const seedanceDraft = await this.seedanceDraftInfo(task)
+    return { ...summary, ...(requestId ? { requestId } : {}), ...(seedanceDraft ? { seedanceDraft } : {}) }
   }
   async recordTaskFailure(id: string, message: string, keys: string[], programError = false): Promise<void> {
     await mkdir(join(this.root, 'task-http'), { recursive: true, mode: 0o700 })

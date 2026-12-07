@@ -1,6 +1,6 @@
 {
   "name": "dsh-canvas",
-  "version": "0.2.172",
+  "version": "0.2.180",
   "private": true,
   "description": "Local image, video and FishTTS generation canvas plugin for DeepSeek Harness",
   "license": "SEE LICENSE IN LICENSE",
@@ -19,6 +19,10 @@
     "./agent-preset": {
       "types": "./lib/types/host/agent/preset.d.ts",
       "default": "./lib/agent-preset.js"
+    },
+    "./canvas-api-preset": {
+      "types": "./lib/types/host/canvasApi/preset.d.ts",
+      "default": "./lib/canvas-api-preset.js"
     },
     "./package.json": "./package.json"
   },

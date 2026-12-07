@@ -136,6 +136,9 @@ export class CanvasRuntime {
         await this.store.verifyReferences(task.id)
         const prepared = await this.attempt(task, 'prepare-references', () => this.providers.prepare(task.snapshot, task.id))
         const submit = async () => {
+          if ('seedanceDraftSource' in task.snapshot && task.snapshot.seedanceDraftSource
+            && Date.now() >= task.snapshot.seedanceDraftSource.expiresAt)
+            throw new ProviderFailure('样片已过期，请重新生成样片', true)
           data.issued = true
           await this.store.writeTaskPrivate(task.id, data)
           await this.patch(task, { status: 'generating' })
@@ -145,6 +148,8 @@ export class CanvasRuntime {
         const accepted = this.dispatchGate ? await this.dispatchGate(task.id, submit) : await submit()
         result = await accepted.pending
       }
+      if (result.id && result.providerCreatedAt && 'draft' in task.snapshot.params && task.snapshot.params.draft)
+        await this.store.recordSeedanceCreation(task.id, result.id, result.providerCreatedAt)
       if (result.status === 'failed') await this.store.recordTaskFailure(task.id, result.error ?? '外部生成失败', [data.key]).catch(() => {})
       await this.patch(task, { ...(result.id ? { providerTaskId: result.id } : {}), status: result.outputs ? 'saving' : result.status, progress: result.progress, error: result.error ? this.store.redact(result.error, [data.key]) : undefined }, [
         sql('UPDATE task_details SET external_status=?,next_run_at=? WHERE task_id=?', [result.status, Date.now() + this.pollDelay(task), task.id]),

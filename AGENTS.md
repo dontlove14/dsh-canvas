@@ -1,5 +1,13 @@
 # 开发交付规则
 
+- 客户画布打开与授权按[ADR-0129](docs/adr/0129-opened-canvas-read-and-native-edit-cards.md)：真实owner界面报告当前会话已载入画布只读，绑定实例/挂载/选择ID/顺序并5秒失联失效；GET候选/模型参数不授读权，关闭/切换/撤销/卸载与迟到响应守卫保持。明确撤销后同选择心跳不恢复；显式批准独立保持。#无画布/空图/失权/失败用无插入稳定提示，同预设通知不重探。编辑缺权由canvas_api_access原生卡片、真实允许答案批准，批准后新inspect，不要求顶部按钮、不增工具/付费生成/图/DDL/历史。
+
+- 客户预设聊天#按[ADR-0127](docs/adr/0127-shared-canvas-api-and-scoped-external-operators.md)：菜单/提示共用真实挂载资格，宿主仅列当前会话/挂载read批准画布；读取前后核实例与授权指纹、分页同绑定，撤权/卸载/迟到拒绝。引用不增edit/control、不开放file，精确ID交canvas_api_inspect detail；原内置节点/素材协议、@及/保持，方法/hash/反例/包核同步。
+
+- Seedance样片按[ADR-0128](docs/adr/0128-seedance-drafts-and-exact-source-finalization.md)：标准2.5参数内成片/样片单选默认成片，样片固定480p并记忆成片分辨率；仅真实样片输出显示徽章。有效期取供应商created_at，Model Link/ByteDance7天、BytePlus按官方7/14天，未知不猜。历史成片沿精确原task/asset/EP/Key与输入，新任务同节点、不覆盖原样片；仅发送draft_task及成片允许字段，不重签/送审原参考。受理/派发/POST前核到期，原requestId恢复，不自动重派；对外API生成仍关闭，不改图/DDL/历史身份。
+
+- 对外画布能力按[ADR-0127](docs/adr/0127-shared-canvas-api-and-scoped-external-operators.md)：客户根预设局部挂载canvas-api-preset与随包Skill，真实scope/实例/挂载和用户read/edit批准取交集，内外同源命令投影及kernel。仅三类生成草稿、标题/位置及未选模型草稿prompt/真实引用；无生成/删除/任意文件/跨图复制。接纳冻结精确WorkGrant、指纹/hash与批准版本，排队及Worker最终同步守卫复验；正常结算释放control保留批准，接管同步暂停edit/增epoch/取消画布任务与问题，不取消客户根其他工作，不按普通消息/10秒恢复。权限看approvals具体canvasId，activeOperationCanvasId及旧activeCanvasId仅活动批次，null不推断授权/GUI；effectivePermissions按真实read/edit/catalog作摘要，状态语义入契约指纹与Skill。unknown写关闭，仅查原mutation/hash，不重派；副sidecar不改图/DDL/历史。UI由真实host-operation/runtimeExecutor事件共用水印/跟随/高亮/光标，读取不伪造child，重连不执行。维护capabilities、投影、Skill/hash、反例检查、包内核验与[接口指南](docs/canvas-api.md)一起更新。
+
 - Agent跨画布引入按[ADR-0125](docs/adr/0125-scoped-agent-cross-canvas-media-import.md)：main用canvas_media_catalog按真实源ID分页只读取选择元数据；executor canvas_import_media按精确items源canvasId/assetId/hash、purpose和落点复制到当前目标，不自由选源/切换。started前预检owner/ready/hash/限额/重复/异图，复制与提交复验精确授权/epoch/取消/目标CAS；原请求冻结恢复，新nodeIds/assetIds供下一批引用，阶段核全部节点。纯复制不选生成模型、不重派旧批/付费任务、不重送审；原审核继承与手动UI保持，不改图/DDL/历史身份。
 
 - 主级画布管理按[ADR-0124](docs/adr/0124-main-canvas-cru-and-safe-switching.md)：canvas_catalog只读owner目录真实ID/revision，canvas_open新建/按ID打开同会话切换，canvas_update仅已打开受控画布rename/move，删除禁用；节点写入仍executor。同根切换释放旧图并增epoch、撤旧子级写权限/模型/静音，不取消主级或重派任务；不同根busy与真实用户交接保持。创建前检查原控制/取消，原operationId回执优先；control.mode=agent代表成功，presentation.deferred仅界面延迟，不以此重复建图或要求手动切换，不改图/DDL/历史身份。

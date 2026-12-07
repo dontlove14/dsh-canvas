@@ -137,7 +137,7 @@ describe('submission cards and asset ports', () => {
     if (kind === 'audio') { values.tasks[1].resultIds = [values.assets[1].id]; values.cards = generationHistory(values.node.id, values.tasks, values.assets) }
     const collapsed = mount(<ReactFlowProvider><HistoryNode {...values} /></ReactFlowProvider>).container.innerHTML
     expect(collapsed.match(/class="dc-history-card"/g)).toHaveLength(1)
-    expect(collapsed).toContain('展开 3 次提交')
+    if (kind === 'audio') expect(collapsed).toContain('展开 3 次提交')
     expect(collapsed).toContain('data-task-status="generating"')
     expect(collapsed).not.toContain('设为主图'); expect(collapsed).not.toContain('· 主图')
     expect(collapsed.match(/aria-hidden="true"[^>]*aria-label="生成后连接输出"/g)).toHaveLength(1)

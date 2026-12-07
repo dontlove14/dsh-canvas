@@ -14,7 +14,7 @@ async function markdown(directory) {
   return paths.sort()
 }
 /** Validate the real packaged texts, including resource paths; the host imports the same bytes. */
-export async function agentSkillIdentity(directory, version) {
+export async function agentSkillIdentity(directory, version, count = 37) {
   const files = await markdown(directory), skills = [], hashes = {}
   for (const path of files) hashes[path.slice(directory.length + 1)] = digest(await readFile(path))
   for (const path of files.filter((path) => basename(path) === 'SKILL.md')) {
@@ -33,12 +33,12 @@ export async function agentSkillIdentity(directory, version) {
     }
     skills.push({ name, description, sha256: digest(body), resources })
   }
-  assert.equal(skills.length, 37)
-  assert.equal(new Set(skills.map((skill) => skill.name)).size, 37)
+  assert.equal(skills.length, count)
+  assert.equal(new Set(skills.map((skill) => skill.name)).size, count)
   return { version, skills, files: hashes }
 }
-export async function writeAgentSkillIdentity(directory, version) {
-  const identity = await agentSkillIdentity(directory, version)
+export async function writeAgentSkillIdentity(directory, version, count = 37) {
+  const identity = await agentSkillIdentity(directory, version, count)
   await writeFile(join(directory, 'manifest.json'), JSON.stringify(identity, null, 2) + '\n')
   return identity
 }

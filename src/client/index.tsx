@@ -27,6 +27,7 @@ import { installAgentProgress } from './agentProgress'
 import { installChatAudio, ChatAudioCard } from './chatAudio'
 import { installChatReferenceTrigger } from './chatReferenceTrigger'
 import { installChatReferencePlaceholder } from './chatReferencePlaceholder'
+import { ChatReferenceAvailability } from './chatReferenceAvailability'
 import { installAgentNames } from './agentNames'
 import { chatReferenceTextRule, ChatReferenceText } from './chatReferenceText'
 import type {} from '@deepseek-ai/dsh-api-session-controller/remote'
@@ -88,6 +89,9 @@ const sidebarTab: SidebarRightTabDefinition = {
 }
 
 export function apply(ctx: Context): void {
+  const api = new CanvasApi()
+  const referenceAvailability = new ChatReferenceAvailability(api)
+  ctx.effect(() => () => referenceAvailability.dispose())
   installAgentProgress(ctx)
   ctx.effect(() => installAgentNames({
     entries: (key) => ctx.slots.entries(key as Parameters<typeof ctx.slots.entries>[0]),
@@ -96,8 +100,7 @@ export function apply(ctx: Context): void {
   ctx.effect(() => installChatReferencePlaceholder({
     entries: (key) => ctx.slots.entries(key as Parameters<typeof ctx.slots.entries>[0]),
     onMutate: (listener) => ctx.on('slots/changed', listener),
-  }))
-  const api = new CanvasApi()
+  }, referenceAvailability))
   installChatTaskDiagnosis(ctx)
   installChatArtifacts(ctx, api)
   installChatAudio(ctx, api, (props) => <HarnessUiProvider components={components}><ChatAudioCard {...props} /></HarnessUiProvider>)
@@ -135,7 +138,10 @@ export function apply(ctx: Context): void {
     scope.effect(() => scope.on('connection/reset', () => face.collaboration.reset()))
   })
   ctx.inject(['inputTriggers', 'sessions'], (scope) => {
-    scope.effect(() => installChatReferenceTrigger(scope, face.api, face.presentation))
+    scope.effect(() => installChatReferenceTrigger(scope, face.api, face.presentation, referenceAvailability))
+  })
+  ctx.inject(['connection'], (scope) => {
+    scope.effect(() => scope.on('connection/reset', referenceAvailability.reset))
   })
   ctx.inject(['uiConversation'], (scope) => {
     scope.effect(() => scope.uiConversation.userText.register(chatReferenceTextRule))

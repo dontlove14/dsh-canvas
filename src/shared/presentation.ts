@@ -28,12 +28,19 @@ export type PresentationAck = z.infer<typeof PresentationAckSchema>
 export const PresenceSchema = z.object({
   sessionId: z.string().min(1).max(200), viewId: z.string().min(1).max(200),
   visible: z.boolean(),
+  openedCanvas: z.object({
+    canvasId: z.string().uuid().nullable(), selectionId: z.string().uuid(),
+    sequence: z.number().int().nonnegative(),
+  }).strict().optional(),
 }).strict()
 export interface PresentationState {
   intent: PresentationIntent | null
   /** Live native Agent driver state; never stored in the presentation sidecar. */
   running?: boolean
   cursors?: CursorState
+  driver?: 'builtin' | 'host-operation'
+  hostCursors?: { streamId: string; sequence: number; floor: number; active: HostCursorActivity[]; events: HostCursorActivity[] }
+  navigation?: { id: string; sessionId: string; canvasId: string }
 }
 export const CursorActivitySchema = PresentationIdentitySchema.extend({
   childId: z.string().min(1).max(200), taskId: z.string().uuid(), role: z.literal('executor'),
@@ -44,6 +51,10 @@ export const CursorActivitySchema = PresentationIdentitySchema.extend({
   nodeIds: z.array(z.string()).max(100), graphRevision: z.number().int().nonnegative(),
 }).strict()
 export type CursorActivity = z.infer<typeof CursorActivitySchema>
+export const HostCursorActivitySchema = CursorActivitySchema.omit({ childId: true, role: true, taskId: true }).extend({
+  actorKind: z.literal('host-operation'), runtimeExecutorId: z.string().min(1).max(500), actorId: z.string().min(1).max(200), requestId: z.string().uuid(),
+}).strict()
+export type HostCursorActivity = z.infer<typeof HostCursorActivitySchema>
 export interface CursorState {
   streamId: string; sequence: number; floor?: number; active: CursorActivity[]; events: CursorActivity[]
 }

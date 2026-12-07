@@ -2,7 +2,7 @@ import { memo, useEffect, useRef, useState } from 'react'
 import { useUpdateNodeInternals } from '@xyflow/react'
 import { TRACKED_STATUSES, TaskStatusLabels, isTtsParams, type Asset, type CanvasNode } from '../shared/contracts'
 import { type CanvasApi } from './api'
-import { type GenerationCard, type HistoryDimensions, historyFrame, resultHandle, submissionIdentity, EMPTY_HISTORY_DIMENSIONS } from './generationHistory'
+import { type GenerationCard, type HistoryDimensions, historyFrame, historyEditorAnchor, resultHandle, submissionIdentity, EMPTY_HISTORY_DIMENSIONS } from './generationHistory'
 import type { HistoryInspection } from './useHistoryInspection'
 import { CanvasHandle } from './CanvasHandle'
 import { NodeTitle } from './NodeTitle'
@@ -15,6 +15,9 @@ import { useNodeActions } from './CanvasSelection'
 import { UiButton } from './ui'
 import { ReviewBadges, ReviewButton } from './ReviewControls'
 import { observeVisibility } from './observeVisibility'
+import { SeedanceDraftControls, SeedanceFinalizeButton } from './SeedanceDraftControls'
+import { ResultToolbar } from './ResultToolbar'
+import { ActionIcon } from './ResourceNode'
 
 export const HistoryNode = memo(function HistoryNode({ node, cards, connectedAssets, selected, expanded, api, workspace, playing,
   onPlay, onStop, onRename, onExpand, onOpen, onSize, onInspect, inspection, dimensions, onDimensions }: {
@@ -38,7 +41,7 @@ export const HistoryNode = memo(function HistoryNode({ node, cards, connectedAss
     else setMeasured((current) => ({ ...current, [assetId]: { width, height } }))
   }
   const shown = expanded ? cards : cards.slice(0, 1)
-  const actionsVisible = useNodeActions(node.id, selected, true)
+  const actionsVisible = useNodeActions(node.id, selected, audio)
   const [playingAsset, setPlayingAsset] = useState<string | null>(null)
   const internals = useUpdateNodeInternals()
   const geometry = JSON.stringify([expanded, size, acceptsInput, expanded ? cards.map((card) => card.results.map((asset) => asset.id)) : connectedAssets])
@@ -83,15 +86,28 @@ export const HistoryNode = memo(function HistoryNode({ node, cards, connectedAss
                 {expanded && <div className="dc-history-review-label nodrag nopan" onClick={(event) => event.stopPropagation()}>
                   <span title={asset.filename}>{asset.filename}</span><ReviewBadges assetId={asset.id} />
                 </div>}
+                <SeedanceDraftControls task={card.task} asset={asset} />
+                {audio ? actionsVisible && <div className="dc-group-actions nodrag nopan nowheel" onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()}>
+                    <ReviewButton asset={asset} />
+                    <UiButton title="下载原文件" aria-label="下载原文件" onClick={() => {
+                      const link = document.createElement('a'); link.href = api.media(workspace, asset.id, true); link.download = asset.filename; link.click()
+                    }}>↓</UiButton>
+                    {!expanded && <UiButton title="展开提交记录" aria-label={`展开 ${cards.length} 次提交`} onClick={() => onExpand(node.id)}><ExpandGlyph /><span>{cards.length}</span></UiButton>}
+                    {expanded && index === shown.length - 1 && resultIndex === 0 && <UiButton onClick={() => onExpand(node.id)}><ExpandGlyph collapse />收起</UiButton>}
+                  </div> : <ResultToolbar nodeId={node.id} assetId={asset.id}
+                    visible={actionsVisible && (!expanded || inspection?.identity === submissionIdentity(card.task)
+                      && (inspection.assetId === asset.id || !inspection.assetId && resultIndex === 0))}
+                    anchor={expanded ? historyEditorAnchor(node, cards, submissionIdentity(card.task), asset.id, displayDimensions) : undefined}>
+                    <SeedanceFinalizeButton task={card.task} asset={asset} />
+                    <ReviewButton asset={asset} />
+                    <UiButton title="下载原文件" aria-label="下载原文件" onClick={() => {
+                      const link = document.createElement('a'); link.href = api.media(workspace, asset.id, true); link.download = asset.filename; link.click()
+                    }}><ActionIcon action="download" /></UiButton>
+                    <UiButton title="放大查看" aria-label="放大查看" onClick={() => onOpen(asset)}><ActionIcon action="expand" /></UiButton>
+                    {!expanded && <UiButton title="展开提交记录" aria-label={`展开 ${cards.length} 次提交`} onClick={() => onExpand(node.id)}><ExpandGlyph /><span>{cards.length}</span></UiButton>}
+                    {expanded && <UiButton title="收起" aria-label="收起" onClick={() => onExpand(node.id)}><ExpandGlyph collapse /></UiButton>}
+                  </ResultToolbar>}
                 {expanded && <CanvasHandle type="source" id={resultHandle(asset.id)} />}
-                {actionsVisible && <div className="dc-group-actions nodrag nopan nowheel" onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()}>
-                  <ReviewButton asset={asset} />
-                  <UiButton title="下载原文件" aria-label="下载原文件" onClick={() => {
-                    const link = document.createElement('a'); link.href = api.media(workspace, asset.id, true); link.download = asset.filename; link.click()
-                  }}>↓</UiButton>
-                  {!expanded && <UiButton title="展开提交记录" aria-label={`展开 ${cards.length} 次提交`} onClick={() => onExpand(node.id)}><ExpandGlyph /><span>{cards.length}</span></UiButton>}
-                  {expanded && index === shown.length - 1 && resultIndex === 0 && <UiButton onClick={() => onExpand(node.id)}><ExpandGlyph collapse />收起</UiButton>}
-                </div>}
               </div>)}
           </div>
           {!card.results.length && <div className="dc-generation-empty dc-history-empty">
@@ -100,12 +116,18 @@ export const HistoryNode = memo(function HistoryNode({ node, cards, connectedAss
                 <span className="dc-sr-only" role="status">{TaskStatusLabels[card.task.status]}</span></>}
           </div>}
           <NodeLoading task={card.task} title={node.title} />
-          {actionsVisible && !expanded && !card.results.length && <div className="dc-group-actions dc-history-toggle nodrag nopan nowheel">
+          {audio && actionsVisible && !expanded && !card.results.length && <div className="dc-group-actions dc-history-toggle nodrag nopan nowheel">
             <UiButton title="展开提交记录" aria-label={`展开 ${cards.length} 次提交`} onClick={() => onExpand(node.id)}><ExpandGlyph /><span>{cards.length}</span></UiButton>
           </div>}
-          {actionsVisible && expanded && !card.results.length && index === shown.length - 1 && <div className="dc-group-actions nodrag nopan nowheel">
+          {audio && actionsVisible && expanded && !card.results.length && index === shown.length - 1 && <div className="dc-group-actions nodrag nopan nowheel">
             <UiButton onClick={() => onExpand(node.id)}><ExpandGlyph collapse />收起</UiButton>
           </div>}
+          {!audio && !card.results.length && <ResultToolbar nodeId={node.id}
+            visible={actionsVisible && (!expanded || inspection?.identity === submissionIdentity(card.task))}
+            anchor={expanded ? historyEditorAnchor(node, cards, submissionIdentity(card.task), undefined, displayDimensions) : undefined}>
+            <UiButton title={expanded ? '收起' : '展开提交记录'} aria-label={expanded ? '收起' : `展开 ${cards.length} 次提交`}
+              onClick={() => onExpand(node.id)}><ExpandGlyph collapse={expanded} />{!expanded && <span>{cards.length}</span>}</UiButton>
+          </ResultToolbar>}
         </section>
       </NodeLoadingBoundary>)}
     </div>

@@ -7,6 +7,68 @@ afterEach(() => { sessionStorage.clear(); vi.useRealTimers(); vi.restoreAllMocks
 const intent = (id = 'one', fields = {}): PresentationIntent => ({ id, sessionId: 'session', canvasId: 'canvas', epoch: 1,
   action: 'create', graphRevision: 1, nodeIds: ['node'], createdAt: id === 'one' ? 1 : 2, ...fields })
 describe('Independent canvas window coordinator', () => {
+  it('reports loaded owner selections promptly and flushes the report before sending a reference', async () => {
+    const client = new CanvasPresentationClient(), presence = vi.fn(async () => ({ ok: true }))
+    const api = { presence, presentation: vi.fn(async () => ({ intent: null })) }
+    const dispose = installCanvasPresentation(api as any, client, { session: () => 'session', subscribe: () => () => {}, open: vi.fn() })
+    const prepare = vi.fn(async () => {})
+    client.seat('view', { sessionId: 'session', canvasId: 'canvas', visible: true, loaded: false, prepare })
+    await Promise.resolve()
+    expect(presence.mock.calls.at(-1)?.[3]).toMatchObject({ canvasId: null })
+    const close = client.seat('view', { sessionId: 'session', canvasId: 'canvas', visible: true, loaded: true, prepare })
+    await client.prepareReference('canvas', new AbortController().signal)
+    const report = presence.mock.calls.at(-1)?.[3]
+    expect(report).toMatchObject({ canvasId: 'canvas', selectionId: expect.any(String), sequence: expect.any(Number) })
+    await client.prepareReference('canvas', new AbortController().signal)
+    expect(presence.mock.calls.at(-1)?.[3].selectionId).toBe(report.selectionId)
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+    document.dispatchEvent(new Event('visibilitychange')); await Promise.resolve()
+    expect(presence.mock.calls.at(-1)?.[3]).toMatchObject({ canvasId: null, selectionId: report.selectionId })
+    hidden.mockReturnValue(false)
+    document.dispatchEvent(new Event('visibilitychange')); await Promise.resolve()
+    expect(presence.mock.calls.at(-1)?.[3]).toMatchObject({ canvasId: 'canvas', selectionId: report.selectionId })
+    close(); await Promise.resolve()
+    expect(presence.mock.calls.at(-1)?.[3]).toMatchObject({ canvasId: null })
+    dispose()
+  })
+  it('keeps external canvas activity independent of customer running, submitted messages and idle resume', async () => {
+    vi.useFakeTimers()
+    const client = new CanvasPresentationClient(), resume = vi.fn(async () => {}), prepare = vi.fn(async () => {})
+    const conversation: any = { sessionId: 'session', running: true, pendingSubmissions: [], removed: false, openState: 'open', promptError: null }
+    client.observeConversation(conversation, true)
+    client.manualSeatFor('seat', { control: { canvasId: 'canvas', sessionId: 'session', mode: 'manual', epoch: 1, updatedAt: 1 },
+      active: true, resume, report: vi.fn() })
+    client.seat('view', { sessionId: 'session', canvasId: 'canvas', visible: true, loaded: true, prepare })
+    client.receive({ intent: intent(), running: false, driver: 'host-operation' })
+    expect(client.getRunningSnapshot()).toBe(false); expect(client.following()).toBe(false)
+    client.receive({ intent: intent(), running: true, driver: 'host-operation' })
+    client.pause(true)
+    client.observeConversation({ ...conversation, pendingSubmissions: [{ requestId: 'new' }] })
+    await client.prepareMessage('session')
+    await vi.advanceTimersByTimeAsync(11000)
+    expect(client.following()).toBe(false); expect(resume).not.toHaveBeenCalled(); expect(prepare).toHaveBeenCalledTimes(1)
+    client.observeConversation({ ...conversation, running: false })
+    expect(client.getRunningSnapshot()).toBe(true)
+    client.receive({ intent: null, running: false, driver: 'host-operation' })
+    expect(client.getRunningSnapshot()).toBe(false)
+  })
+  it('defers read navigation until a visible seat and never navigates after revoke during preparation', async () => {
+    const client = new CanvasPresentationClient(), open = vi.fn(), navigation = { id: 'request', sessionId: 'session', canvasId: 'canvas' }
+    client.receive({ intent: null, driver: 'host-operation', navigation })
+    await client.navigate('session', open)
+    expect(open).not.toHaveBeenCalled()
+    const prepare = vi.fn(async () => {})
+    client.seat('view', { sessionId: 'session', canvasId: 'old', visible: true, loaded: true, prepare })
+    await client.navigate('session', open); await client.navigate('session', open)
+    expect(open).toHaveBeenCalledTimes(1); expect(client.following()).toBe(false)
+    let finish!: () => void
+    client.seat('view', { sessionId: 'session', canvasId: 'old', visible: true, loaded: true,
+      prepare: () => new Promise<void>((resolve) => { finish = resolve }) })
+    client.receive({ intent: null, driver: 'host-operation', navigation: { ...navigation, id: 'second' } })
+    const work = client.navigate('session', open)
+    client.receive({ intent: null, driver: 'host-operation' }); finish(); await work
+    expect(open).toHaveBeenCalledTimes(1)
+  })
   it('flushes a referenced hidden or global canvas draft without navigation or delegation and checks cancellation', async () => {
     const client = new CanvasPresentationClient(), prepare = vi.fn(async () => {}), other = vi.fn(async () => {}), navigate = vi.fn()
     client.seat('hidden', { canvasId: 'referenced', sessionId: 'session', visible: false, loaded: true, prepare, navigate })
@@ -31,7 +93,7 @@ describe('Independent canvas window coordinator', () => {
     const count = listener.mock.calls.length
     client.receive({ intent: intent() })
     client.seat('right', { sessionId: 'session', canvasId: 'new', visible: true, loaded: true, prepare })
-    expect(listener).toHaveBeenCalledTimes(count)
+    expect(listener).toHaveBeenCalledTimes(count + 1)
     current() // Cleanup of an older registration must not erase the current seat.
     expect(client.currentCanvas('session')).toBe('new')
     const list = client.seat('right', { sessionId: 'session', visible: true, loaded: false, prepare })

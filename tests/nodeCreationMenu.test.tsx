@@ -418,7 +418,9 @@ it('targets the actual expanded batch cell through real node events and keeps th
   await f.mouse(node, 'contextmenu', 100, 100, 2)
   await f.clickItem(actionItem('展开生成结果'))
   const cell = f.host.querySelector<HTMLElement>(`[data-asset-id="${secondary.id}"]`)!
-  expect(cell.querySelector('button')?.textContent).toContain('下载')
+  await f.mouse(cell, 'click', 450, 100)
+  expect(cell.querySelector('button')).toBeNull()
+  expect(f.host.querySelector(`.react-flow__node-toolbar[data-asset-id="${secondary.id}"] [aria-label="下载原文件"]`)).not.toBeNull()
   await f.mouse(cell, 'contextmenu', 450, 100, 2)
   await f.clickItem(actionItem('下载原文件'))
   expect((download.mock.instances[0] as HTMLAnchorElement).href).toContain(secondary.id)
@@ -445,7 +447,10 @@ it.each(['image', 'video', 'audio'] as const)('collapses an expanded %s stack fr
     await f.clickItem(actionItem('展开提交记录'))
     const cell = f.host.querySelector<HTMLElement>(`[data-task-id="${taskId}"]`)!
     expect(cell).toBeTruthy()
-    const target = surface === 'control' ? cell.querySelector('button')! : surface === 'title' ? cell.querySelector('.dc-history-review-label') ?? cell : cell
+    if (surface === 'control' && kind !== 'audio') await f.mouse(cell, 'click', 100, 100)
+    const target = surface === 'control' ? kind === 'audio' ? cell.querySelector('button')!
+      : f.host.querySelector(`.react-flow__node-toolbar[data-id="${f.source.id}"] button`)!
+      : surface === 'title' ? cell.querySelector('.dc-history-review-label') ?? cell : cell
     await f.mouse(target, 'contextmenu', 100, 100, 2)
     expect(actionItem('收起')).toBeTruthy()
     await f.clickItem(actionItem('收起'))

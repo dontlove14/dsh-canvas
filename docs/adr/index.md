@@ -1,5 +1,11 @@
 # ADR 决策记录
 
+当前会话真实打开画布自动只读、稳定#提示与原生编辑授权卡片见[ADR-0129](0129-opened-canvas-read-and-native-edit-cards.md)（已采纳；0.2.180；2026-12-07）。
+
+Seedance 2.5参数内成片/样片选择、仅样片徽章与供应商有效期、按原任务/原凭据生成独立成片见[ADR-0128](0128-seedance-drafts-and-exact-source-finalization.md)（已采纳；0.2.174；2026-12-04）。
+
+内外Agent共用画布操作接口、局部挂载、用户批准/精确运行、外部接管及真实操作呈现见[ADR-0127](0127-shared-canvas-api-and-scoped-external-operators.md)（已采纳；0.2.173；2026-12-04）。实际契约见[接口指南](../canvas-api.md)，批准背景见[设计提案](../proposals/public-canvas-agent-api-and-permission-lifecycle-v0.1.md)。
+
 FishTTS仅参考音频生成、历史ID兼容与音色查找子Agent暂停见[ADR-0126](0126-fishtts-audio-reference-only.md)（已采纳；0.2.171；2026-11-19）。
 
 Agent跨画布源素材只读查询、精确独立引入与目标新ID交接见[ADR-0125](0125-scoped-agent-cross-canvas-media-import.md)（已采纳；0.2.170；2026-11-19）。
@@ -44,7 +50,7 @@ Fish音色查找子级、单音频复刻和对话真实合成试听见[ADR-0091]
 
 持久创作项目、上传/工作区长文来源、专业成果及同级画布执行子 Agent见[ADR-0086](0086-creative-projects-and-scoped-canvas-executor.md)（已采纳；0.2.115；2026-11-05；部分替代0071的角色分工）。
 
-文档类型：解释；负责人：项目维护者；最近核对：2026-11-19。发布时复核有效性；决策替换或重审条件出现时立即更新，规则见[文档导航](../index.md)。
+文档类型：解释；负责人：项目维护者；最近核对：2026-12-04。发布时复核有效性；决策替换或重审条件出现时立即更新，规则见[文档导航](../index.md)。
 
 0001–0012 保留首版补录；0013–0017 记录 SQLite / 目录 / 媒体 / Runtime 实施，0018 补充项目列表与编辑器导航，0019 记录原生设置样式与宿主主题继承，0020 记录通用组件规则，0021 记录每轮自动更新本地插件和压缩包清理。被取代的实现标为“已替代”，仍有效的原则在原 ADR 增加更新说明。2026-10-26 为本次实施 / 核对日期。
 

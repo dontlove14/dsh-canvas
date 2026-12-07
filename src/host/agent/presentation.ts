@@ -2,7 +2,7 @@ import { readFile, writeFile, rename } from 'node:fs/promises'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
-import { PresentationIntentSchema, type PresentationIntent, type PresentationAck, type ViewReport, type PresentationResult, type AutoPlacement, type CursorActivity } from '../../shared/presentation'
+import { PresentationIntentSchema, type PresentationIntent, type PresentationAck, type ViewReport, type PresentationResult, type AutoPlacement, type CursorActivity, type HostCursorActivity } from '../../shared/presentation'
 import { initialNodeSize, placeAgentNode } from '../../shared/agentLayout'
 import type { CanvasControl } from '../../shared/agent'
 import type { CanvasNode, CanvasGraph } from '../../shared/contracts'
@@ -26,8 +26,13 @@ export class AgentPresentation {
   private executors = new Map<string, { control: CanvasControl; taskId: string; activity?: CursorActivity }>()
   private cursorEvents: CursorActivity[] = []
   private focusChild = new Map<string, string>()
+  private hosts = new Map<string, { control: CanvasControl; requestId: string; actorId: string; activity?: HostCursorActivity }>()
+  private hostEvents: HostCursorActivity[] = []
+  private hostSequence = 0
+  private navigation = new Map<string, { id: string; sessionId: string; canvasId: string }>()
   constructor(dataDir: string, private control: (canvasId: string) => CanvasControl,
-    private running: (sessionId: string) => boolean = () => true) { this.path = join(dataDir, 'agent-presentation.json') }
+    private running: (sessionId: string) => boolean = () => true,
+    private external: (sessionId: string) => boolean = () => false) { this.path = join(dataDir, 'agent-presentation.json') }
   async init() {
     try { this.data = FileSchema.parse(JSON.parse(await readFile(this.path, 'utf8'))) }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw new CanvasError('画布呈现记录无法读取', 503, 'PRESENTATION_INVALID') }
@@ -41,8 +46,32 @@ export class AgentPresentation {
       .filter((entry) => entry.sessionId === sessionId && this.valid(entry)).sort((a, b) => b.createdAt - a.createdAt)[0]
     const active = [...this.executors.values()].flatMap((entry) => entry.activity && this.valid(entry.activity) && entry.control.sessionId === sessionId ? [entry.activity] : [])
     return { ...(intent ? { intent, running: this.running(sessionId) } : { intent: null }),
+      ...(this.external(sessionId) ? { driver: 'host-operation' as const,
+        hostCursors: { streamId: this.cursorStream, sequence: this.hostSequence, floor: this.hostEvents[0]?.sequence ?? this.hostSequence + 1,
+          active: [...this.hosts.values()].flatMap((entry) => entry.activity && entry.control.sessionId === sessionId && this.valid(entry.activity) ? [entry.activity] : []),
+          events: this.hostEvents.filter((event) => event.sessionId === sessionId && this.valid(event)) },
+        ...(this.navigation.has(sessionId) ? { navigation: this.navigation.get(sessionId) } : {}) } : {}),
       cursors: { streamId: this.cursorStream, sequence: this.cursorSequence, floor: this.cursorEvents[0]?.sequence ?? this.cursorSequence + 1, active,
         events: this.cursorEvents.filter((event) => event.sessionId === sessionId && this.valid(event)) } }
+  }
+  navigateRead(sessionId: string, canvasId: string, requestId: string) {
+    this.navigation.set(sessionId, { id: requestId, sessionId, canvasId }); this.changed()
+  }
+  clearRead(sessionId: string) { this.navigation.delete(sessionId); this.changed() }
+  startHost(runtimeExecutorId: string, control: CanvasControl, requestId: string, actorId: string) {
+    this.hosts.set(runtimeExecutorId, { control: structuredClone(control), requestId, actorId })
+  }
+  hostOperation(runtimeExecutorId: string, activity: Omit<HostCursorActivity, 'actorKind' | 'runtimeExecutorId' | 'actorId' | 'requestId' | 'sessionId' | 'canvasId' | 'epoch' | 'sequence'>) {
+    const host = this.hosts.get(runtimeExecutorId)
+    if (!host?.control.sessionId || !this.valid({ ...host.control, sessionId: host.control.sessionId })) return
+    const event: HostCursorActivity = { ...activity, actorKind: 'host-operation', runtimeExecutorId, actorId: host.actorId, requestId: host.requestId,
+      sessionId: host.control.sessionId, canvasId: host.control.canvasId, epoch: host.control.epoch, sequence: ++this.hostSequence }
+    host.activity = event; this.hostEvents.push(event); this.hostEvents = this.hostEvents.slice(-128); this.changed()
+  }
+  endHost(runtimeExecutorId: string) {
+    const host = this.hosts.get(runtimeExecutorId)
+    if (host?.activity) this.hostOperation(runtimeExecutorId, { ...host.activity, phase: 'ended' })
+    this.hosts.delete(runtimeExecutorId); this.changed()
   }
   startExecutor(childId: string, control: CanvasControl, taskId: string) {
     if (!this.executors.has(childId)) this.executors.set(childId, { control: structuredClone(control), taskId })
@@ -75,6 +104,7 @@ export class AgentPresentation {
   }
   subscribe(listener: () => void) { this.listeners.add(listener); return () => { this.listeners.delete(listener) } }
   changed() {
+    for (const [id, host] of this.hosts) if (!host.control.sessionId || !this.valid({ ...host.control, sessionId: host.control.sessionId })) this.hosts.delete(id)
     for (const [id, entry] of this.executors) if (!entry.control.sessionId || !this.valid({ ...entry.control, sessionId: entry.control.sessionId })) {
       this.executors.delete(id)
       if (this.focusChild.get(entry.control.canvasId) === id) this.focusChild.delete(entry.control.canvasId)
@@ -84,7 +114,7 @@ export class AgentPresentation {
   endRoot(sessionId: string) {
     for (const [id, entry] of [...this.executors]) if (entry.control.sessionId === sessionId) this.endExecutor(id)
   }
-  close() { this.closed = true; this.executors.clear(); this.focusChild.clear(); this.changed(); this.listeners.clear() }
+  close() { this.closed = true; this.executors.clear(); this.hosts.clear(); this.navigation.clear(); this.focusChild.clear(); this.changed(); this.listeners.clear() }
   reportPresence(viewId: string, sessionId: string, visible: boolean) {
     this.presence.set(viewId, { sessionId, visible, receivedAt: Date.now() }); this.prune(); this.changed()
   }
@@ -159,7 +189,7 @@ export class AgentPresentation {
     const origin = entry?.origin ?? graph.nodes[0]?.position ?? (view?.center
       ? { x: view.center.x - size.width / 2, y: view.center.y - size.height / 2 }
       : { x: -graph.viewport.x / graph.viewport.zoom + 160, y: -graph.viewport.y / graph.viewport.zoom + 90 })
-    if (entry && !entry.origin) { entry.origin = origin; await this.persist() }
+    if (waitForView && entry && !entry.origin) { entry.origin = origin; await this.persist() }
     return { position: placeAgentNode(graph.nodes, size, origin, placement, view?.sizes), source }
   }
   persist() {

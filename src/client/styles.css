@@ -206,6 +206,7 @@
 .dc-resource-toolbar{display:flex;align-items:center;gap:4px;padding:5px;border:1px solid var(--dc-border);border-radius:10px;background:var(--dc-surface);box-shadow:0 4px 14px #00000018;color:var(--dc-text);font:13px/1.5 var(--dsw-font-family,-apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif)}
 .dc-resource-toolbar>button{width:32px;height:30px;padding:0;display:flex;align-items:center;justify-content:center}
 .dc-resource-toolbar svg{flex:none}
+.dc-resource-toolbar>button.dc-toolbar-label{width:auto;padding:0 8px}
 .dc-generation-node{border-radius:10px;background:var(--dc-raised);box-shadow:0 3px 12px #00000012}
 .dc-generation-node.has-result{border:0;background:transparent;box-shadow:none}
 .dc-generation-node.has-result.selected{border:0;box-shadow:none}
@@ -215,6 +216,9 @@
 .dc-generation-empty{height:100%;display:grid;place-items:center;border-radius:inherit;color:var(--dc-caption)}
 .dc-generation-grid{position:relative;z-index:1;display:grid;gap:10px;border-radius:inherit}
 .dc-generation-cell{position:relative;border-radius:10px;background:var(--dc-media-bg)}
+.dc-draft-badge{position:absolute;left:8px;top:8px;z-index:3;max-width:calc(100% - 16px);padding:4px 8px;border-radius:6px;background:var(--dc-raised);color:var(--dc-text);border:1px solid var(--dc-border);font-size:11px;line-height:18px;pointer-events:auto;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dc-draft-dialog p{overflow-wrap:anywhere}
+.dc-draft-dialog .dc-dialog-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}
 .dc-generation-node.expanded .dc-generation-cell.main{box-shadow:0 0 0 1.5px var(--dc-secondary)}
 .dc-generation-media{position:relative;overflow:hidden;border-radius:inherit;width:100%;height:100%}
 .dc-generation-media>img{display:block;width:100%;height:100%;object-fit:contain;pointer-events:none}
@@ -223,6 +227,7 @@
 .dc-group-actions>button{display:inline-flex;align-items:center;justify-content:center;gap:4px;height:28px;padding:0 8px;font-size:11px;border-radius:7px;border:0;color:#fff;background:#182d40c9;backdrop-filter:blur(8px)}
 .dc-group-actions>button:hover{background:#182d40ee}
 .dc-result-index{position:absolute;top:9px;left:9px;padding:2px 5px;background:#182d40a8;color:#fff;font-size:10px;border-radius:4px;pointer-events:none}
+.dc-generation-cell:has(.dc-draft-badge)>.dc-result-index{top:44px}
 .dc-result-layer{position:absolute;inset:0;border:0;border-radius:10px;background:transparent;pointer-events:none;transform-origin:left bottom}
 .dc-result-layer.first{transform:translate(5px,5px) rotate(1.5deg)}
 .dc-result-layer.second{transform:translate(10px,10px) rotate(3deg)}
@@ -335,10 +340,11 @@
 .dc-generation-params fieldset{border:0;padding:0;margin:0 0 10px;min-width:0}
 .dc-generation-params fieldset:last-child{margin-bottom:0}
 .dc-generation-params legend{padding:0;margin-bottom:6px;color:var(--dc-muted)}
+.dc-generation-params .dc-ui-segments{--dsw-alias-interactive-bg-hover:transparent;--dsw-alias-bg-layer-1:var(--dc-hover);--dsw-elevation-soft:none}
 .dc-param-options{display:flex;gap:7px}
 .dc-param-options>button{flex:1;min-width:0;height:30px}
 .dc-generation-params button{border:1px solid var(--dc-border-strong);border-radius:7px;background:transparent;color:var(--dc-secondary);font-size:11px}
-.dc-generation-params button[aria-pressed="true"]{background:var(--dc-hover);border-color:var(--dc-text);color:var(--dc-text)}
+.dc-generation-params button:is([aria-pressed="true"],[aria-selected="true"]){background:var(--dc-hover);border-color:var(--dc-text);color:var(--dc-text);box-shadow:none}
 .dc-model-picker-trigger{flex:0 1 220px;min-width:0;display:flex;align-items:center;gap:6px}
 .dc-model-picker-trigger>span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .dc-model-picker{position:fixed;z-index:1200;width:340px;max-width:calc(100vw - 24px);max-height:calc(100vh - 24px);overflow:auto;border:1px solid var(--dc-border);background:var(--dc-raised);color:var(--dc-secondary);border-radius:12px;padding:12px;box-shadow:0 10px 30px #0004;font:12px/1.5 var(--dsw-font-family,-apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif)}

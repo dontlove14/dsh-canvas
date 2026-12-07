@@ -1,5 +1,12 @@
 import type { AgentRole } from '../../shared/agent'
 import { CanvasError } from '../store'
+import { API_TOOLS, PUBLIC_PERMISSIONS } from '../../shared/canvasApi/contracts'
+
+/** ADR-0127/0129: owner-opened read and native edit cards stay local; tools and execution permissions share one registry. */
+export const EXTERNAL_OPERATOR_CAPABILITIES = {
+  actor: 'native-root', tools: API_TOOLS, permissions: PUBLIC_PERMISSIONS,
+  skills: ['canvas-api-operation'], required: ['canvas-api-operation'],
+} as const
 
 const C1 = 'canvas-creative-source-reading', C2 = 'canvas-model-aware-references'
 const C3 = 'canvas-generation-prompt-craft', C4 = 'canvas-saved-artifact-handoff'

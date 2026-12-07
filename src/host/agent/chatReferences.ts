@@ -31,23 +31,38 @@ export class CanvasChatReferences {
   private agent(sessionId: string) {
     const state = this.coordinator.session(sessionId)
     const agent = this.ctx.agents.get(sessionId as Agent['id'])
-    if (!state.preset || !agent || this.coordinator.member(agent).role !== 'main')
-      throw new CanvasError('请选择当前无限画布会话', 403, 'REFERENCE_SESSION')
-    return { agent, state }
+    if (state.preset && agent && this.coordinator.member(agent).role === 'main')
+      return { agent, state, access: undefined }
+    const access = this.coordinator.operators?.referenceAccess(sessionId)
+    if (!agent || access?.agent !== agent)
+      throw new CanvasError('当前会话尚未挂载画布能力', 403, 'REFERENCE_SESSION')
+    return { agent, state, access }
+  }
+  private unchanged(sessionId: string, previous: ReturnType<CanvasChatReferences['agent']>) {
+    const now = this.agent(sessionId)
+    if (now.agent !== previous.agent || now.access?.fingerprint !== previous.access?.fingerprint)
+      throw new CanvasError('会话或画布读取授权已变化，请重新输入 #', 409, 'REFERENCE_STALE')
+  }
+  private readable(context: ReturnType<CanvasChatReferences['agent']>, canvasId: string) {
+    if (context.access && !context.access.readableCanvasIds.includes(canvasId))
+      throw new CanvasError('请先批准读取该画布', 403, 'REFERENCE_SESSION')
   }
   async choices(sessionId: string, query: string, signal: AbortSignal, input?: unknown): Promise<ChatReferenceChoices> {
-    const { agent, state } = this.agent(sessionId)
+    const context = this.agent(sessionId), { state, access } = context
     const browse = ChatReferenceBrowseSchema.parse(input ?? {})
     signal.throwIfAborted()
     const catalog = await this.coordinator.canvas.store.catalog()
     // Legacy callers retain their bound-canvas preference. The UI explicitly
     // sends null when no editor is open, so stale Agent control cannot win.
-    const currentCanvasId = browse.currentCanvasId === undefined ? state.canvas?.canvasId ?? null : browse.currentCanvasId
-    const canvases = catalog.canvases.map((item) => ({ ...item, updatedAt: item.updatedAt ?? 0 }))
+    const requestedCurrent = browse.currentCanvasId === undefined ? state.canvas?.canvasId ?? null : browse.currentCanvasId
+    const currentCanvasId = requestedCurrent && (!access || access.readableCanvasIds.includes(requestedCurrent)) ? requestedCurrent : null
+    if (browse.browseCanvasId) this.readable(context, browse.browseCanvasId)
+    const canvases = catalog.canvases.filter((item) => !access || access.readableCanvasIds.includes(item.id))
+      .map((item) => ({ ...item, updatedAt: item.updatedAt ?? 0 }))
       .sort((a, b) => Number(b.id === currentCanvasId) - Number(a.id === currentCanvasId) || b.updatedAt - a.updatedAt || a.id.localeCompare(b.id))
     const folders: ReferenceFolder[] = catalog.folders.map((folder) => ({
       id: folder.id, name: folder.name, canvases: canvases.filter((canvas) => canvas.folderId === folder.id),
-    }))
+    })).filter((folder) => !access || folder.canvases.length > 0)
     const unfiled = canvases.filter((canvas) => !canvas.folderId)
     if (unfiled.length) folders.push({ id: null, name: '未分类', canvases: unfiled })
     const preferred = canvases[0]
@@ -70,7 +85,7 @@ export class CanvasChatReferences {
           throw new CanvasError('节点或历史批次已移除，请重新选择', 409, 'REFERENCE_STALE')
         const all = index.items(sessionId, `画布 · ${folderName} · ${canvas.name}`, query, browse.nodeId, browse.taskId)
         graphRevision = snapshot.graphRevision
-        const scope = hash({ sessionId, query, browse: { ...browse, cursor: undefined }, canvasId: canvas.id,
+        const scope = hash({ sessionId, query, access: access?.fingerprint, browse: { ...browse, cursor: undefined }, canvasId: canvas.id,
           graphRevision, items: all })
         let offset = 0
         if (browse.cursor) {
@@ -110,17 +125,16 @@ export class CanvasChatReferences {
     }
     if (browse.cursor && !canvas) throw new CanvasError('分页画布已变化，请重新查询', 409, 'REFERENCE_STALE')
     signal.throwIfAborted()
-    const now = this.agent(sessionId)
-    if (now.agent !== agent)
-      throw new CanvasError('会话已变化，请重新输入 #', 409, 'REFERENCE_STALE')
+    this.unchanged(sessionId, context)
     return { preset: true, folders, currentCanvasId, expandedCanvasId: canvas?.id, media: media.slice(0, 200), mediaTruncated: media.length > 200,
       ...(browse.view ? { items: items ?? [], nextCursor, truncated: !!nextCursor, graphRevision } : {}) }
   }
   async resolve(sessionId: string, input: unknown, signal: AbortSignal): Promise<ChatReference> {
-    const ref = ChatReferenceSchema.parse(input), { agent } = this.agent(sessionId)
+    const ref = ChatReferenceSchema.parse(input), context = this.agent(sessionId), { agent, access } = context
     signal.throwIfAborted()
     if (ref.sessionId !== sessionId) throw new CanvasError('引用属于其他会话', 403, 'REFERENCE_SESSION')
     if (ref.kind === 'media' || ref.kind === 'node') {
+      this.readable(context, ref.canvasId)
       if (!(await this.coordinator.canvas.store.catalog()).canvases.some((item) => item.id === ref.canvasId))
         throw new CanvasError('引用的画布已移除，请重新选择', 409, 'REFERENCE_STALE')
       const snapshot = await this.coordinator.canvas.store.snapshot(ref.canvasId)
@@ -128,7 +142,7 @@ export class CanvasChatReferences {
       if (!node) throw new CanvasError('引用的节点已移除，请重新选择', 409, 'REFERENCE_STALE')
       if (ref.kind === 'node') {
         signal.throwIfAborted()
-        if (this.agent(sessionId).agent !== agent) throw new CanvasError('会话已变化，请重新选择', 409, 'REFERENCE_STALE')
+        this.unchanged(sessionId, context)
         return ref
       }
       const asset = snapshot.assets.find((asset) => asset.id === ref.assetId)
@@ -136,10 +150,12 @@ export class CanvasChatReferences {
         throw new CanvasError('引用的节点或素材已移除，请重新选择', 409, 'REFERENCE_STALE')
       await this.coordinator.canvas.store.locator(ref.canvasId, ref.assetId)
       signal.throwIfAborted()
-      if (this.agent(sessionId).agent !== agent) throw new CanvasError('会话已变化，请重新选择', 409, 'REFERENCE_STALE')
+      this.unchanged(sessionId, context)
       return ref
     }
+    if (access) throw new CanvasError('画布读取授权不包含工作区文件', 403, 'REFERENCE_SESSION')
     const file = await this.file(agent, ref, signal, false)
+    this.unchanged(sessionId, context)
     return { ...ref, pin: file.pin }
   }
   /** Only read ordinary files under the actual current workspace; pin before sending and check again at use. */

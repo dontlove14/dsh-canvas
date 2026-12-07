@@ -10,6 +10,7 @@ import { nodeMenuState } from './nodeMenuTarget'
 import type { NodeCreationEnvironment } from './nodeCreation'
 import type { NodeMenuTarget } from './useCanvasNodeClipboard'
 import { selectionDownloads } from './selectionOutputs'
+import { SeedanceDraftContext, SeedanceFinalizeIcon, useSeedanceDraftState } from './SeedanceDraftControls'
 
 export function NodeContextMenu({ menu, graph, environment, bounds, copyIcon, copyShortcut, onCopy, onClose, onDownload, onOpen, onRotate, onExpand, onResult }: {
   menu: { screen: { x: number; y: number }; ids: string[]; target?: NodeMenuTarget }
@@ -21,11 +22,16 @@ export function NodeContextMenu({ menu, graph, environment, bounds, copyIcon, co
   const review = useContext(ReviewContext), providers = useReviewProviders()
   const state = menu.target ? nodeMenuState(graph, environment, menu.target) : undefined
   const asset = state?.asset, jobs = useAssetReviews(asset?.id)
+  const draft = useContext(SeedanceDraftContext)
+  const draftTask = asset && state && environment.tasks.find((task) => task.nodeId === state.node.id && task.resultIds.includes(asset.id))
+  const draftState = useSeedanceDraftState(draftTask || undefined, asset)
   const items: UiAction[] = [{ id: 'copy', label: '复制', icon: copyIcon, onSelect: onCopy }]
   const add = (item: UiAction) => items.push({ ...item, onSelect: () => { onClose(); item.onSelect() } })
   if (!menu.target) add({ id: 'download-selection', label: '下载所选素材', icon: <ActionIcon action="download" />,
     disabled: !selectionDownloads(graph, menu.ids, environment).length, onSelect: () => onDownload() })
   if (asset && state) {
+    if (draftState.info && !draftState.expired) add({ id: 'finalize', label: '生成成片', icon: <SeedanceFinalizeIcon />,
+      disabled: draftState.disabled || !draft.open, onSelect: () => draft.open?.(draftTask!, asset) })
     add({ id: 'download', label: '下载原文件', icon: <ActionIcon action="download" />, onSelect: () => onDownload(asset) })
     if (asset.kind !== 'audio') add({ id: 'view', label: '放大查看', icon: <ActionIcon action="expand" />, onSelect: () => onOpen(asset) })
     if (state.node.kind === 'image-asset') add({ id: 'rotate', label: '顺时针旋转 90°', icon: <ActionIcon action="rotate" />,

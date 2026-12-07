@@ -19,7 +19,7 @@ export function useCanvas(api: CanvasApi, workspace: string, active = true) {
     const previous = snapshotRef.current
     if (previous && (response.graphRevision < previous.graphRevision ||
       (response.agentControl && previous.agentControl && response.agentControl.epoch < previous.agentControl.epoch))) return previous
-    if (response.agentControl) { readOnlyRef.current = response.agentControl.mode === 'agent'; if (mounted.current) setReadOnly(readOnlyRef.current) }
+    if (response.agentControl) { readOnlyRef.current = response.agentControl.mode === 'agent' || !!response.operator?.settling; if (mounted.current) setReadOnly(readOnlyRef.current) }
     const shared = shareCanvasSnapshot(snapshotRef.current, response)
     snapshotRef.current = shared
     if (mounted.current) setState(shared)

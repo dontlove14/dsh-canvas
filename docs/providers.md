@@ -120,7 +120,11 @@ Seedance官方预审独立使用AK/SK，Bytedance `ark.cn-beijing.volcengineapi.
 | BytePlus | `https://ark.ap-southeast.bytepluses.com/api/v3` | 配置EP | Bearer |
 | Model Link | `https://api.modellink.online/seedance/api/v3` | Model ID | Bearer |
 
-三渠道POST `contents/generations/tasks`，JSON为model、content、resolution、ratio、duration、generate_audio、watermark=false；content先文字，再按referenceIds顺序发送image_url / video_url / audio_url及reference_image / reference_video / reference_audio，首尾帧role改为first_frame / last_frame。2.5参考模式额外发送omni_reference_task_type=reference，不接入edit、modify、extend或draft。
+三渠道POST `contents/generations/tasks`，普通请求JSON为model、content、resolution、ratio、duration、generate_audio、watermark=false；content先文字，再按referenceIds顺序发送image_url / video_url / audio_url及reference_image / reference_video / reference_audio，首尾帧role改为first_frame / last_frame。2.5参考模式额外发送omni_reference_task_type=reference，不接入edit、modify或extend。
+
+0.2.174开放标准2.5的Draft模式，样片请求加draft=true，resolution固定480p；普通成片省略draft。基于样片的成片请求仅发model、content=[{type:"draft_task",draft_task:{id:原供应商任务ID}}]、resolution及watermark=false，不重发提示词、参考或其他生成参数。ByteDance / Model Link成片仅1080p，BytePlus可1080p / 4k；普通2.5尺寸目录仍保持上表。原样片快照的模型、EP和Key固定，后改节点/配置不替代它。
+
+有效期从供应商created_at（秒）开始，ByteDance / Model Link为7天；BytePlus在2026-10-28 10:00（UTC+8）以前创建为7天，之后14天。未收到真实时间时不猜测、不可生成成片；到期只禁用供应商成片入口，已保存视频仍可查看/下载。仅具体样片输出显示徽章，成片无徽章。详见[ADR-0128](adr/0128-seedance-drafts-and-exact-source-finalization.md)；真实账户权限、计费和编码仍需手验。
 
 所有引用完成检查后重新签名24小时URL，不使用页面缓存、不写入快照。创建返回id；GET `contents/generations/tasks/{id}`，至少间隔3秒。queued / running等待，succeeded读取content.video_url，failed / cancelled / expired结束失败；不匹配ID或无效返回不自动重提。结果下载不转发模型Key，随后暂存 → OSS；重启固定原ID / EP / Key，保存失败只恢复原结果。
 

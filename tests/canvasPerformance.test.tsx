@@ -22,6 +22,8 @@ const probe = vi.hoisted(() => ({
 vi.mock('@xyflow/react', async (original) => ({
   ...await original<typeof import('@xyflow/react')>(),
   Background: () => null, Controls: () => null, MiniMap: () => null,
+  NodeToolbar: ({ isVisible, nodeId, className, children, ...props }: any) => isVisible
+    ? <div {...props} className={`react-flow__node-toolbar ${className ?? ''}`} data-id={nodeId}>{children}</div> : null,
   useUpdateNodeInternals: () => measure,
   ReactFlow: ({ nodes, edges, nodeTypes, onNodesChange, children }: any) => {
     probe.onNodesChange = onNodesChange; probe.edges = edges
@@ -158,7 +160,7 @@ it('updates only the owner for old-task progress and new outputs; remeasures cha
   await act(async () => probe.onNodesChange([
     { type: 'select', id: f.moving.id, selected: false }, { type: 'select', id: owner, selected: true },
   ]))
-  await act(async () => (f.host.querySelector('.dc-history-node [title="展开提交记录"]') as HTMLElement).click())
+  await act(async () => (f.host.querySelector(`.react-flow__node-toolbar[data-id="${owner}"] [title="展开提交记录"]`) as HTMLElement).click())
   expect(probe.measures.has(owner)).toBe(true)
   expect(f.host.querySelectorAll(`[data-asset-id="${asset.id}"] .react-flow__handle.source`)).toHaveLength(1)
   f.reset()

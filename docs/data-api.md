@@ -1,5 +1,13 @@
 # 数据与 HTTP 接口参考
 
+0.2.174在原POST `/api/canvas/v2/generate?canvas=<当前画布ID>`中增加可选`finalize:{taskId,assetId,resolution:"1080p"|"4k"}`，nodeId、revision与requestId仍必填，沿用Harness owner鉴权和手动画布写权限。省略时原生成行为不变；mock/tts入口不接受成片操作。taskId/assetId必须来自同画布同节点的原成功样片，原文件ready，且有效期已确认未到期。渠道可选分辨率见[模型协议](providers.md)。
+
+最小请求：从实际graph任务摘要取得样片taskId与resultIds中的assetId，用`fetch('/api/canvas/v2/generate?canvas=' + canvasId, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({nodeId, revision, requestId:crypto.randomUUID(), finalize:{taskId, assetId, resolution:'1080p'}})})`提交。变量取真实状态与已保存修订；响应201为原TaskSummary，新任务仍在原节点，旧样片保留。回复丢失只能按原requestId/输入恢复，不自动新建第二次提交。
+
+GenerationParams增加可选draft与draftFinalResolution；仅标准Seedance 2.5可用，draft=true固定480p，后者为界面成片分辨率记忆且提交时剥离。TaskSummary增加可选`seedanceDraft:{createdAt?,expiresAt?,finalResolutions}`，时间为毫秒；只对原样片快照投影，未知时不返回时间字段。成片TaskSnapshot增加`seedanceDraftSource:{taskId,assetId,providerTaskId,expiresAt}`，沿用原样片model/prompt/referenceIds和其他参数，仅替换分辨率并去除draft。普通摘要不暴露供应商ID/凭据。
+
+业务错误：409 DRAFT_SOURCE_INVALID（来源、状态、输出或文件不符）、DRAFT_EXPIRY_UNKNOWN、DRAFT_EXPIRED、TASK_CREDENTIALS_MISSING；400 DRAFT_RESOLUTION_INVALID；原409 GRAPH_CONFLICT / REQUEST_REUSED与403权限拒绝保持。队列实际提交与POST前重验到期；不重新准备或送审原参考，不改图/DDL/旧任务。规则见[ADR-0128](adr/0128-seedance-drafts-and-exact-source-finalization.md)。对外canvas_api仍不开放生成提交。
+
 0.2.171的[FishTTS契约](adr/0126-fishtts-audio-reference-only.md)替代下方旧ID规则：TtsParams为type=tts、reference_text（真实参考原文）、speed、volume；reference_id仅可选历史字段且无默认值，新快照省略。tts-generate必须恰好一份实际音频，零份/多份/错误类型/缺原文在创建任务前400拒绝。图草稿可无音频/原文，旧ID不阻止接音频；不迁移图或历史快照。供应商只发MessagePack references，不发ID。新canvas_specialist role仅story/assets/shots/audio/review，voice已暂停，直接prepareChild/bind为403 AGENT_ROLE_DISABLED，预设无业务工具/Skill注入并阻断请求；历史role/ID/文件保留。主级协调参考，audio规格，原精确allowTts/数量授权与播放器保持。
 
 0.2.170新增受宿主身份约束的 Agent 工具，原 HTTP import-media 与图/DDL保持。完整权限及恢复边界见[ADR-0125](adr/0125-scoped-agent-cross-canvas-media-import.md)。
@@ -51,7 +59,7 @@
 
 跨root详情/成果404；旧无记录任务保留原生工具历史。记录故障通过page.error显示。工具摘要采用字段白名单、长度限制与凭据/链接省略，不返回原文页正文、系统提示、reasoning或模型replay。CanvasGraph/DDL不变。
 
-文档类型：参考；负责人：项目维护者；最近核对：2026-11-19。契约 / Schema / 路由变更时复核。
+文档类型：参考；负责人：项目维护者；最近核对：2026-12-04。契约 / Schema / 路由变更时复核。
 
 可执行事实：[contracts](../src/shared/contracts.ts)、[v2](../src/shared/v2.ts)、[schema.sql](../src/host/persistence/schema.sql)、[service](../src/host/service.ts)。业务行为见[业务参考](business.md)，配置限额见[运行指南](operations.md)。
 

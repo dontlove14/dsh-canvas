@@ -2,9 +2,10 @@ import { useEffect, useId, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { GenerationParams, PublicModel } from '../shared/contracts'
 import { chooseResolution, paramsSummary, ratioChoices, sizeChoices } from './generationParams'
-import { UiButton, UiSlider, UiCheckbox } from './ui'
+import { UiButton, UiSlider, UiCheckbox, UiSegments } from './ui'
 import { useCanvasTextSelectionScope } from './canvasTextSelection'
 import { videoSizeAllowed } from '../shared/video'
+import { setSeedanceDraft, supportsSeedanceDraft } from '../shared/seedanceDraft'
 
 export function GenerationParameters({ model, params, disabled, onChange }: { model: PublicModel; params: GenerationParams; disabled: boolean; onChange: (params: GenerationParams) => void }) {
   const textScope = useCanvasTextSelectionScope()
@@ -13,7 +14,8 @@ export function GenerationParameters({ model, params, disabled, onChange }: { mo
   const popup = useRef<HTMLDivElement>(null)
   const [position, setPosition] = useState({ left: 0, top: 0 })
   const id = useId()
-  const choices = sizeChoices(model).filter((choice) => videoSizeAllowed(model, params, choice.ratio))
+  const choices = sizeChoices(model).filter((choice) => videoSizeAllowed(model, params, choice.ratio)
+    && (!params.draft || choice.resolution === '480p'))
   const current = choices.find((choice) => choice.size === params.size)
   useEffect(() => { setOpen(false) }, [model.id, disabled])
   useEffect(() => {
@@ -43,8 +45,14 @@ export function GenerationParameters({ model, params, disabled, onChange }: { mo
     {open && createPortal(<div ref={popup} id={id} role="dialog" aria-label="生成参数" className={`dc-overlay-scope dc-generation-params nodrag nopan nowheel ${textScope}`}
       style={position} onClick={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()}
       onKeyDown={(event) => event.stopPropagation()} onBlur={(event) => { if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setOpen(false) }}>
-      <fieldset><legend>分辨率</legend><div className="dc-param-options">
+      {supportsSeedanceDraft(model) && <fieldset><legend>生成类型</legend>
+        <UiSegments id={`${id}-draft`} label="生成类型" value={params.draft ? 'draft' : 'final'} disabled={disabled}
+          options={[{ value: 'final', label: '成片' }, { value: 'draft', label: '样片' }]}
+          onChange={(value) => onChange(setSeedanceDraft(params, value === 'draft'))} />
+      </fieldset>}
+      <fieldset><legend>分辨率{params.draft && ' · 样片固定480p'}</legend><div className="dc-param-options">
         {[...new Set(choices.map((choice) => choice.resolution))].map((resolution) => <UiButton key={resolution} aria-pressed={current?.resolution === resolution}
+          disabled={disabled || !!params.draft}
           onClick={() => onChange({ ...params, size: chooseResolution(choices, params.size, resolution) })}>{resolution}</UiButton>)}
       </div></fieldset>
       <fieldset><legend>比例</legend><div className="dc-ratio-options">

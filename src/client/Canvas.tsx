@@ -51,6 +51,7 @@ import { createLoadingResolutionStore, LoadingResolutionContext } from './loadin
 import { HistoryNode } from './HistoryNode'
 import { generationHistory, historyFrame, historyEditorAnchor, resultHandle, EMPTY_HISTORY_DIMENSIONS, type GenerationCard, type HistoryDimensions } from './generationHistory'
 import { useGenerationSubmission } from './useGenerationSubmission'
+import { SeedanceDraftContext, SeedanceFinalizeDialog } from './SeedanceDraftControls'
 import { useHistoryInspection, type HistoryInspection } from './useHistoryInspection'
 import { GenerationSnapshotEditor } from './GenerationSnapshotEditor'
 import { sameFields, sameNodeContent, shareEditorGraph, shareItems } from './canvasSharing'
@@ -364,6 +365,17 @@ export function CanvasWorkspace({ api, workspace, title, onBack, active = true, 
   const { tasks, submitting, generate } = useGenerationSubmission({
     api, workspace, tasks: state?.tasks ?? EMPTY_TASKS, flush: canvas.flush, refresh: canvas.refresh, report,
   })
+  const [draftTarget, setDraftTarget] = useState<{ task: TaskSummary; asset: Asset } | null>(null)
+  const closeDraft = useCallback(() => setDraftTarget(null), [])
+  const draftEnvironment = useMemo(() => ({ submitting, open: (task: TaskSummary, asset: Asset) => {
+    if (readOnly || submitting || task.status !== 'completed' || !task.resultIds.includes(asset.id)
+      || task.seedanceDraft?.expiresAt === undefined || task.seedanceDraft.expiresAt <= Date.now()) return
+    setDraftTarget({ task, asset })
+  }, finalize: async (task: TaskSummary, input: import('../shared/v2').SeedanceFinalize) => {
+    const node = graph.nodes.find((node) => node.id === task.nodeId)
+    if (readOnly || !node) { report(new Error('请先取得画布编辑权限')); return }
+    await generate(node, input)
+  } }), [submitting, graph.nodes, readOnly, report, generate])
   const nodeDeletion = useNodeDeleteConfirmation<CanvasFlowNode, RelationshipFlowEdge>({
     active, pageVisible, workspace, submitting, tasks, nodes: graph.nodes, edges: graph.edges, container, report,
   })
@@ -401,6 +413,7 @@ export function CanvasWorkspace({ api, workspace, title, onBack, active = true, 
     return results.find((item) => item.id === node.selectedResultId) ?? results[0]
   }
   const agentPresentation = useCanvasPresentation({ api, presentation, viewId, sessionId, workspace,
+    external: state?.operator?.external,
     active: active && pageVisible, control: state?.agentControl, revision: state?.graphRevision ?? 0, graph, flow, container,
     flush: canvas.flush, refresh: canvas.refresh, report,
     focus: (ids) => {
@@ -602,7 +615,7 @@ export function CanvasWorkspace({ api, workspace, title, onBack, active = true, 
     } catch (error) { report(error); setLeaving(false) }
   }
   const selectionEnvironment = useMemo(() => ({ selecting: marquee.selecting, selectedIds: selected, readOnly }), [marquee.selecting, selected, readOnly])
-  return <TaskDetailNavigationContext.Provider value={openTaskDetail}><ReviewContext.Provider value={reviewEnvironment}><LoadingResolutionContext.Provider value={loadingResolution}><NodeLoadingContext.Provider value={loadingEnvironment}><CanvasSelectionContext.Provider value={selectionEnvironment}><div className="dc-root" ref={loadingRoot} data-agent-readonly={readOnly}>
+  return <SeedanceDraftContext.Provider value={draftEnvironment}><TaskDetailNavigationContext.Provider value={openTaskDetail}><ReviewContext.Provider value={reviewEnvironment}><LoadingResolutionContext.Provider value={loadingResolution}><NodeLoadingContext.Provider value={loadingEnvironment}><CanvasSelectionContext.Provider value={selectionEnvironment}><div className="dc-root" ref={loadingRoot} data-agent-readonly={readOnly}>
     <header className="dc-header"><UiButton className="dc-ui-back" autoFocus={active} disabled={uploading || submitting || leaving} title={uploading ? '请等待文件接收完成' : submitting ? '请等待任务提交完成' : '保存并返回项目列表'} onClick={() => void returnToProjects()}>← <span>{leaving ? '保存中…' : '项目列表'}</span></UiButton>
       <div className="dc-title dc-workspace-title"><div><strong title={title}>{title}</strong><small>无限画布</small></div></div>
       <AgentControlBar api={api} canvasId={workspace} sessionId={sessionId} control={state?.agentControl} flush={canvas.flush} refresh={canvas.refresh} report={report} disabled={uploading || submitting || leaving || !state} />
@@ -748,7 +761,8 @@ export function CanvasWorkspace({ api, workspace, title, onBack, active = true, 
         {preview.kind === 'image' ? <SignedImage className="dc-preview-image" api={api} canvas={workspace} assetId={preview.id} variant="original" alt={preview.filename} draggable={false} />
           : <VideoPlayer key={preview.id} src={api.media(workspace, preview.id)} api={api} canvas={workspace} assetId={preview.id} autoPlay preview label={preview.filename} />}
       </UiMediaModal>)}
-  </div></CanvasSelectionContext.Provider></NodeLoadingContext.Provider></LoadingResolutionContext.Provider></ReviewContext.Provider></TaskDetailNavigationContext.Provider>
+    <SeedanceFinalizeDialog target={draftTarget} readOnly={readOnly} onClose={closeDraft} />
+  </div></CanvasSelectionContext.Provider></NodeLoadingContext.Provider></LoadingResolutionContext.Provider></ReviewContext.Provider></TaskDetailNavigationContext.Provider></SeedanceDraftContext.Provider>
 }
 
 interface EditorProps {

@@ -6,6 +6,10 @@
 记录日期：2026-11-03
 实施版本：0.2.111；部分替代[ADR-0076](0076-native-hash-canvas-and-workspace-references.md)与[ADR-0083](0083-visible-canvas-reference-catalog.md)的工作区文件候选。
 
+0.2.179按[ADR-0127](0127-shared-canvas-api-and-scoped-external-operators.md)将#菜单开放给真实挂载画布能力的客户根预设，仅列当前会话read批准的画布。旧file兼容仅保留内置主级路径，客户画布授权不开放文件；原生@与/保持。
+
+0.2.180按[ADR-0129](0129-opened-canvas-read-and-native-edit-cards.md)将真实打开的画布纳入当前会话只读范围。无打开画布、空图、失权和加载失败返回不插入文本的稳定提示，避免原生菜单空集合关闭后重复触发；同值预设通知不重建订阅。
+
 ## 背景与驱动因素
 
 1. 原#菜单同时展示画布和会话工作区文件，文件候选来自Harness原生fileReferences.list。Harness已有@文件引用，用户要求#只选择画布内容，避免重复入口。

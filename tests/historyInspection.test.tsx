@@ -15,6 +15,8 @@ import type { CanvasSnapshot, TaskDetail, TaskSummary } from '../src/shared/v2'
 vi.mock('@xyflow/react', async (original) => ({
   ...await original<typeof import('@xyflow/react')>(),
   Background: () => null, Controls: () => null, MiniMap: () => null,
+  NodeToolbar: ({ isVisible, nodeId, className, children, ...props }: any) => isVisible
+    ? <div {...props} className={`react-flow__node-toolbar ${className ?? ''}`} data-id={nodeId}>{children}</div> : null,
   ReactFlow: ({ nodes, nodeTypes, children }: any) => <div>{nodes.map((node: any) => {
     const Component = nodeTypes[node.type]
     return <div key={node.id}><Component id={node.id} data={node.data} selected={node.selected} /></div>
@@ -160,7 +162,7 @@ describe('historical generation inspection', () => {
   it.each(['image', 'video', 'audio'] as const)('restores the latest %s submission on collapse, preserves subsequent edits and submits them', async (kind) => {
     const f = await setup(kind)
     await f.click(f.card(0))
-    await f.click([...f.container.querySelectorAll('.dc-group-actions button')].find((button) => button.textContent === '收起')!)
+    await f.click([...f.container.querySelectorAll('.dc-resource-toolbar button,.dc-group-actions button')].find((button) => button.textContent === '收起' || button.getAttribute('aria-label') === '收起')!)
     expect(f.container.querySelector('.dc-editor')).toBeNull()
     await f.click(f.card(1))
     const prompt = f.container.querySelector('[role="textbox"]')!
@@ -197,7 +199,7 @@ describe('historical generation inspection', () => {
     })
     // Latest was cached by initial collapsed selection: use another acknowledged identity.
     f.tasks[1].id = crypto.randomUUID()
-    await f.click([...f.container.querySelectorAll('.dc-group-actions button')].find((button) => button.textContent === '收起')!)
+    await f.click([...f.container.querySelectorAll('.dc-resource-toolbar button,.dc-group-actions button')].find((button) => button.textContent === '收起' || button.getAttribute('aria-label') === '收起')!)
     await f.click(f.card(1))
     expect(f.container.querySelector('[contenteditable="true"],[aria-label="生成"]')).toBeNull()
     expect(f.container.querySelector('[role="alert"]')!.textContent).toContain('生成记录读取失败')
@@ -231,7 +233,7 @@ describe('historical generation inspection', () => {
   })
   it('waits for the latest pending acceptance on collapse and never restores or submits an older card', async () => {
     const f = await setup('audio')
-    await f.click([...f.container.querySelectorAll('.dc-group-actions button')].find((button) => button.textContent === '收起')!)
+    await f.click([...f.container.querySelectorAll('.dc-resource-toolbar button,.dc-group-actions button')].find((button) => button.textContent === '收起' || button.getAttribute('aria-label') === '收起')!)
     await f.click(f.card(1))
     const accepted = deferred<TaskSummary>()
     vi.mocked(f.api.ttsGenerate).mockReturnValueOnce(accepted.promise)
@@ -239,7 +241,7 @@ describe('historical generation inspection', () => {
     const requestId = vi.mocked(f.api.ttsGenerate).mock.calls.at(-1)![3]!
     await f.click(f.container.querySelector('[title="展开提交记录"]')!)
     await f.click(f.card(0))
-    await f.click([...f.container.querySelectorAll('.dc-group-actions button')].find((button) => button.textContent === '收起')!)
+    await f.click([...f.container.querySelectorAll('.dc-resource-toolbar button,.dc-group-actions button')].find((button) => button.textContent === '收起' || button.getAttribute('aria-label') === '收起')!)
     await f.click(f.container.querySelector('.dc-history-card')!)
     expect(f.container.querySelector('[aria-label="生成语音"],[contenteditable="true"]')).toBeNull()
     expect(vi.mocked(f.api.taskDetail).mock.calls.some((call) => call[1] === requestId)).toBe(false)

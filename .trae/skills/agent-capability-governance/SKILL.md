@@ -18,3 +18,11 @@ description: Maintain the canvas Agent, Skill and host permission design. Use wh
 交付：实现、方法、权限、检查和文档一起可审阅。没有实际观看/试听/剪辑工具不得以Skill声称新增该能力。图片/视频仍用户点击生成，TTS需精确授权；支持视频声音默认开启，静音要真实用户依据。
 
 检查历史图/DDL/任务/成果ID与认可不迁移、不重提生成。若方法缺失或权限无法成立，阻塞该能力，不影响独立成功项。用户已授权实施和本地发布时直接完成，不重复请求批准。
+
+对外根预设接入按[ADR-0127](../../../docs/adr/0127-shared-canvas-api-and-scoped-external-operators.md)：EXTERNAL_OPERATOR_CAPABILITIES与局部API_TOOLS同步登记，工具/Skill不全局注入，不替换客户restrict。read/edit批准、挂载代际、短期control及精确WorkGrant独立核验；共享kernel不固定内置身份。内外能力变更同步字段投影、Skill/hash、真实SDK及事务故障/页面驱动反例、包内清单和接口指南。
+
+对外会话权限以approvals的具体canvasId为准；activeOperationCanvasId及activeCanvasId兼容别名仅报告活动批次，null不代表未授权或GUI未打开。effectivePermissions只作会话摘要，read/edit/catalog按真实批准与挂载投影；状态语义随capabilities返回并纳入契约指纹，不替代目标守卫。
+
+按[ADR-0129](../../../docs/adr/0129-opened-canvas-read-and-native-edit-cards.md)，当前会话真实owner界面打开且载入的画布自动只读，openedCanvas仅取受顺序/实例/挂载/5秒时效守卫的报告；关闭或切换失效，明确撤销不由同一选择心跳恢复。工具输入和GET候选不能创建批准。编辑缺权主动用canvas_api_access原生卡片，真实允许答案才授予edit；批准后新快照，取消/拒绝/迟到不恢复。#空态用无插入提示，原控制与精确写权限保持。
+
+客户预设#菜单与输入提示共用真实挂载资格；choices/resolve仅当前实例/挂载read批准画布，读取前后核授权指纹，不开放file或取得edit/control。收到引用沿精确canvasId/nodeId/assetId的inspect detail处理，随包方法与目录/撤权/迟到反例同步；不按预设名或基础插件安装推断资格。

@@ -53,6 +53,7 @@ export class AgentScenes {
   }
   beginStep(agent: Agent) { this.steps.set(agent, (this.steps.get(agent) ?? 0) + 1) }
   clear(agent: Agent) { this.steps.delete(agent); this.views.delete(agent) }
+  hasIntent(canvasId: string, nodeId: string) { return this.bindings.some((binding) => binding.canvasId === canvasId && binding.nodeId === nodeId) }
   observed(agent: Agent, canvasId: string, taskId: string, assetId: string, sha256: string) {
     const views = this.views.get(agent) ?? new Map()
     views.set(assetId, { step: this.steps.get(agent) ?? 0, canvasId, taskId, sha256 }); this.views.set(agent, views)

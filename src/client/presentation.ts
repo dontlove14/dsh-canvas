@@ -1,5 +1,5 @@
 import type { CanvasApi } from './api'
-import { PresentationIntentSchema, type PresentationIntent, type PresentationState } from '../shared/presentation'
+import { PresentationIntentSchema, HostCursorActivitySchema, type PresentationIntent, type PresentationState, type CursorActivity } from '../shared/presentation'
 import type { SessionFace, SessionSnapshot } from '@deepseek-ai/dsh-api-session-controller/client'
 import { isGenerationHandoff, type CanvasControl } from '../shared/agent'
 import { ExecutorCursors } from './executorCursors'
@@ -27,9 +27,14 @@ export class CanvasPresentationClient {
   readonly cursors = new ExecutorCursors()
   private intent: PresentationIntent | null = null
   private running = false
+  private external = false
+  private navigation?: PresentationState['navigation']
+  private navigated = new Set<string>()
   private listeners = new Set<() => void>()
   private seats = new Map<string, CanvasViewSeat>()
   private viewListeners = new Set<() => void>()
+  private reportOpened?: () => Promise<unknown>
+  openedReporter(report?: () => Promise<unknown>) { this.reportOpened = report }
   private paused = new Set<string>()
   private automatic = new Set<string>()
   private seen = new Set<string>()
@@ -66,10 +71,12 @@ export class CanvasPresentationClient {
     signal?.throwIfAborted()
     await seat?.prepare()
     signal?.throwIfAborted()
+    await this.reportOpened?.()
+    signal?.throwIfAborted()
     if (this.disposed || this.conversation?.sessionId !== sessionId) throw new Error('会话已切换，请重新发送')
     await this.restoreManual(true, signal)
     signal?.throwIfAborted()
-    this.resume()
+    if (!this.external) this.resume()
   }
   /** A reference can name a hidden canvas; flush its existing draft without navigating or delegating. */
   async prepareReference(canvasId: string, signal: AbortSignal) {
@@ -80,9 +87,12 @@ export class CanvasPresentationClient {
       signal.throwIfAborted()
       if (this.disposed || this.seats.get(id)?.canvasId !== canvasId) throw new Error('画布已切换，请重新选择引用')
     }
+    await this.reportOpened?.()
+    signal.throwIfAborted()
   }
   failedMessage() { this.pendingReply = false; this.stopAdmission(); this.changed() }
   private restoreManual(force = false, signal?: AbortSignal): Promise<void> {
+    if (this.external) return Promise.resolve()
     if (this.restoring) return force ? this.restoring.then(() => this.restoreManual(force, signal)) : this.restoring
     const seat = this.manualSeat()
     if (!seat) return Promise.resolve()
@@ -96,6 +106,7 @@ export class CanvasPresentationClient {
     return work
   }
   private activeReply(intent = this.intent) {
+    if (this.external) return !!intent && this.running
     return !!intent && (this.conversation?.sessionId === intent.sessionId
       ? !this.conversation.removed && this.conversation.openState !== 'error' && (this.conversation.running || this.pendingReply)
       : this.running)
@@ -124,7 +135,7 @@ export class CanvasPresentationClient {
     const submitted = !starting && !!snapshot && snapshot.pendingSubmissions.some((entry) =>
       !previous?.pendingSubmissions.some((old) => old.requestId === entry.requestId))
     this.conversation = snapshot
-    if (submitted) {
+    if (submitted && !this.external) {
       this.resumeSession = snapshot.sessionId
       this.pendingReply = !snapshot.running
       this.stopAdmission()
@@ -141,17 +152,29 @@ export class CanvasPresentationClient {
       if (!snapshot?.running) this.resumeSession = undefined
     }
     if (!this.activeReply() && !this.manualSeat()) this.stopIdle()
-    if (snapshot && this.intent?.sessionId === snapshot.sessionId) this.running = snapshot.running && !snapshot.removed && snapshot.openState !== 'error'
+    if (!this.external && snapshot && this.intent?.sessionId === snapshot.sessionId) this.running = snapshot.running && !snapshot.removed && snapshot.openState !== 'error'
     this.changed()
     if ((starting || (snapshot?.running && !previous?.running)) && this.intent && this.activeReply() && !this.following() && this.automatic.has(this.key(this.intent))) this.scheduleIdle()
     return true
   }
   receive(state: PresentationState, baseline = false) {
     if (this.disposed) return
-    this.cursors.receive(state.cursors, baseline)
+    this.external = state.driver === 'host-operation'
+    if (this.external) { this.stopIdle(); this.stopAdmission(); this.pendingReply = false; this.resumeSession = undefined }
+    this.navigation = state.navigation
+    if (this.external && state.hostCursors) {
+      // Rendering key only. The host wire keeps actual actor/runtime identity and never invents a child Agent.
+      const project = (raw: unknown): CursorActivity[] => {
+        const parsed = HostCursorActivitySchema.safeParse(raw)
+        if (!parsed.success) return []
+        const { actorKind, runtimeExecutorId, actorId, requestId, ...value } = parsed.data
+        return [{ ...value, role: 'executor', childId: runtimeExecutorId, taskId: requestId }]
+      }
+      this.cursors.receive({ ...state.hostCursors, active: state.hostCursors.active.flatMap(project), events: state.hostCursors.events.flatMap(project) }, baseline)
+    } else this.cursors.receive(state.cursors, baseline)
     const intent = state.intent ? PresentationIntentSchema.parse(state.intent) : null
     if (intent && this.intent && intent.sessionId === this.intent.sessionId && intent.createdAt < this.intent.createdAt) return
-    const running = !!intent && (this.conversation?.sessionId === intent.sessionId
+    const running = !!intent && (this.external ? !!state.running : this.conversation?.sessionId === intent.sessionId
       ? this.conversation.running && !this.conversation.removed && this.conversation.openState !== 'error'
       : (state.running ?? true))
     if (this.intent?.id === intent?.id && this.intent?.sessionId === intent?.sessionId && this.running === running) return
@@ -172,6 +195,7 @@ export class CanvasPresentationClient {
   private scheduleIdle() {
     this.stopIdle()
     const seat = this.manualSeat()
+    if (this.external) return
     if (isGenerationHandoff(seat?.control)) return
     if ((!seat && (!this.intent || !this.activeReply())) || this.interactions.size || this.disposed) return
     const key = this.intent && this.key(this.intent), version = this.activityVersion
@@ -214,15 +238,32 @@ export class CanvasPresentationClient {
     const seat = visible.find((seat) => seat.sessionId === sessionId) ?? visible.find((seat) => !seat.sessionId)
     return seat?.canvasId ?? null
   }
+  openedCanvas(sessionId: string): string | null {
+    const visible = [...this.seats.values()].filter((seat) => seat.visible)
+    const seat = visible.find((seat) => seat.sessionId === sessionId) ?? visible.find((seat) => !seat.sessionId)
+    return seat?.loaded ? seat.canvasId ?? null : null
+  }
   private viewsChanged() { for (const listener of this.viewListeners) listener() }
   seat(id: string, seat: CanvasViewSeat) {
     const previous = this.seats.get(id)
     this.seats.set(id, seat)
-    if (previous?.canvasId !== seat.canvasId || previous?.sessionId !== seat.sessionId || previous?.visible !== seat.visible) this.viewsChanged()
+    if (previous?.canvasId !== seat.canvasId || previous?.sessionId !== seat.sessionId || previous?.visible !== seat.visible || previous?.loaded !== seat.loaded) this.viewsChanged()
     return () => { if (this.seats.get(id) === seat) { this.seats.delete(id); this.viewsChanged() } }
   }
   async prepare(id: string) { await this.seats.get(id)?.prepare() }
   async navigate(sessionId: string, open: (canvasId: string) => void, now = Date.now(), current = () => true) {
+    const navigation = this.navigation
+    if (navigation?.sessionId === sessionId && !this.navigated.has(navigation.id) && !this.disposed) {
+      const seat = [...this.seats.values()].find((seat) => seat.sessionId === sessionId && seat.visible)
+      if (!seat) return
+      try {
+        await seat.prepare()
+        if (!this.disposed && this.navigation?.id === navigation.id && current() && [...this.seats.values()].includes(seat)) {
+          this.navigated.add(navigation.id); (seat.navigate ?? open)(navigation.canvasId)
+        }
+      } catch {}
+      return
+    }
     const intent = this.intent
     if (!intent || intent.sessionId !== sessionId || !this.following(intent) || this.disposed) return
     const key = this.key(intent), seats = [...this.seats.values()].filter((seat) => seat.sessionId === sessionId)
@@ -240,7 +281,7 @@ export class CanvasPresentationClient {
       else open(intent.canvasId)
     } catch { /* Slow mount or an unsaved draft remains pending; never mark it opened. */ }
   }
-  clear() { this.cursors.reset(); this.disposed = true; this.activityVersion++; this.stopIdle(); this.stopAdmission(); this.interactions.clear(); this.manualSeats.clear(); this.conversation = null; this.pendingReply = false; this.intent = null; this.running = false; this.notify(); this.listeners.clear(); this.seats.clear(); this.viewsChanged() }
+  clear() { this.cursors.reset(); this.disposed = true; this.external = false; this.navigation = undefined; this.navigated.clear(); this.activityVersion++; this.stopIdle(); this.stopAdmission(); this.interactions.clear(); this.manualSeats.clear(); this.conversation = null; this.pendingReply = false; this.intent = null; this.running = false; this.notify(); this.listeners.clear(); this.seats.clear(); this.viewsChanged() }
 }
 
 export function installCanvasPresentation(api: CanvasApi, client: CanvasPresentationClient, window: {
@@ -251,6 +292,18 @@ export function installCanvasPresentation(api: CanvasApi, client: CanvasPresenta
   client.activate()
   let alive = true, fetching = false, session: string | undefined, stream: EventSource | undefined, generation = 0
   const viewId = crypto.randomUUID()
+  let sequence = 0, selectionId = crypto.randomUUID(), selection = ''
+  const report = (sessionId: string, visible: boolean) => {
+    const canvasId = visible ? client.openedCanvas(sessionId) : null
+    // Visibility/heartbeat changes do not constitute a new user canvas selection.
+    const key = JSON.stringify([sessionId, client.currentCanvas(sessionId)])
+    if (key !== selection) { selection = key; selectionId = crypto.randomUUID() }
+    return api.presence(sessionId, viewId, visible, { canvasId, selectionId, sequence: ++sequence })
+  }
+  client.openedReporter(async () => {
+    const next = window.session()
+    if (alive && next) await report(next, !document.hidden)
+  })
   let conversation: CanvasConversation | undefined, stopConversation: (() => void) | undefined, restorePrompt: (() => void) | undefined
   const observe = (next?: string) => {
     const face = next ? window.conversation?.(next) : undefined
@@ -295,7 +348,7 @@ export function installCanvasPresentation(api: CanvasApi, client: CanvasPresenta
     if (!alive) return
     const next = window.session()
     if (session !== next) {
-      if (session) void api.presence(session, viewId, false).catch(() => {})
+      if (session) void report(session, false).catch(() => {})
       session = next; generation++; stream?.close(); stream = undefined; client.receive({ intent: null })
       if (next && typeof EventSource !== 'undefined') {
         const captured = generation
@@ -311,7 +364,7 @@ export function installCanvasPresentation(api: CanvasApi, client: CanvasPresenta
     observe(next)
     if (!next) return
     const visible = !document.hidden, captured = generation
-    void api.presence(next, viewId, visible).catch(() => {})
+    void report(next, visible).catch(() => {})
     if (!visible) return
     if (!fetching) {
       fetching = true
@@ -323,15 +376,16 @@ export function installCanvasPresentation(api: CanvasApi, client: CanvasPresenta
     await client.navigate(next, (canvasId) => window.open(canvasId), Date.now(), () => alive && captured === generation && !document.hidden && window.session() === next)
   }
   const unsubscribe = window.subscribe(() => { void sync() })
-  const reset = connectionReset?.(() => { generation++; stream?.close(); stream = undefined; stopConversation?.(); restorePrompt?.(); restorePrompt = undefined; stopConversation = undefined; conversation = undefined; client.observeConversation(null, true); const old = session; session = undefined; if (old) void api.presence(old, viewId, false).catch(() => {}); void sync() })
+  const offViews = client.subscribeViews(() => { void Promise.resolve().then(() => sync()) })
+  const reset = connectionReset?.(() => { generation++; stream?.close(); stream = undefined; stopConversation?.(); restorePrompt?.(); restorePrompt = undefined; stopConversation = undefined; conversation = undefined; client.observeConversation(null, true); const old = session; session = undefined; if (old) void report(old, false).catch(() => {}); void sync() })
   const timer = setInterval(() => { void sync() }, 1000)
   const visibility = () => { void sync() }
   document.addEventListener('visibilitychange', visibility)
   void sync()
   return () => {
-    alive = false; generation++; clearInterval(timer); stream?.close(); unsubscribe(); reset?.(); stopConversation?.(); restorePrompt?.()
+    alive = false; generation++; clearInterval(timer); stream?.close(); unsubscribe(); offViews(); reset?.(); stopConversation?.(); restorePrompt?.(); client.openedReporter()
     document.removeEventListener('visibilitychange', visibility)
-    if (session) void api.presence(session, viewId, false).catch(() => {})
+    if (session) void report(session, false).catch(() => {})
     client.clear()
   }
 }

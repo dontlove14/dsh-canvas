@@ -99,9 +99,19 @@ describe('Harness conversation sidebar canvas', () => {
     } finally { await plugin.dispose() }
     expect(stop).toHaveBeenCalledTimes(1)
   })
-  it('loads # canvas candidates without remote file services inside a real injected client scope', async () => {
+  it.each(['canvas-creator', 'customer'])('loads # canvas candidates for %s without remote file services in a real client scope', async (targetPreset) => {
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+    vi.spyOn(CanvasApi.prototype, 'operatorSession').mockImplementation(async () => ({
+      eligible: preset.getSnapshot() === 'customer', presetName: 'customer', approvals: [],
+      activeOperationCanvasId: null, activeCanvasId: null, activity: { queued: 0, executing: 0, committing: 0, lastRequestId: null },
+    }))
     const ctx = new Context()
-    ctx.reflect.provide('slots', { entries: () => [], inject: () => () => {}, register: () => () => {} })
+    let presentation: CanvasPresentationClient | undefined
+    ctx.reflect.provide('slots', { entries: () => [], inject: (_name: string, setup: () => () => void) => setup(),
+      register: (definition: any) => {
+        if (definition.name === 'main') presentation = definition.inject().presentation
+        return () => {}
+      } })
     ctx.reflect.provide('layout', {})
     ctx.reflect.provide('sidebarRightTabs', { register: () => () => {} })
     const sdk = nativeInputTrigger()
@@ -133,7 +143,10 @@ describe('Harness conversation sidebar canvas', () => {
       expect(choices).not.toHaveBeenCalled()
       preset.set('standard')
       expect(choices).not.toHaveBeenCalled()
-      preset.set('canvas-creator')
+      preset.set(targetPreset)
+      await vi.waitFor(() => expect(controller.menu.getSnapshot().groups[0]?.items[0]?.name).toBe('请先打开需要协同的画布'))
+      expect(choices).not.toHaveBeenCalled()
+      presentation!.seat('editor', { canvasId: ref.canvasId, sessionId: 'test', visible: true, loaded: true, prepare: async () => {} })
       await vi.waitFor(() => expect(controller.menu.getSnapshot().groups[0]?.items[0]?.name).toBe('产品图'))
       expect(faceOf).toHaveBeenCalledWith('agentPreset')
       expect(using).not.toHaveBeenCalled()

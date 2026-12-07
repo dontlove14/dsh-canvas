@@ -11,6 +11,7 @@ import { agentSkillIdentity } from './agent-skills.mjs'
 import { Context } from '@deepseek-ai/cordis'
 import { createScope, scopeOf } from '@deepseek-ai/dsh-scope'
 import { SkillRegistry } from '@deepseek-ai/dsh-skill'
+import { ToolRuntime, assertObjectJsonSchema } from '@deepseek-ai/dsh-tools'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
 process.chdir(root)
@@ -40,6 +41,9 @@ for (const preset of presets) {
 const agentSkills = await agentSkillIdentity('lib/agent-skills', pkg.version)
 assert.deepEqual(agentSkills, JSON.parse(await readFile('lib/agent-skills/manifest.json', 'utf8')), 'Packaged skill identity changed')
 assert.deepEqual(await agentSkillIdentity('src/host/agent/skills', pkg.version), agentSkills, 'Source/packaged skills differ')
+const canvasApiSkills = await agentSkillIdentity('lib/canvas-api-skills', pkg.version, 1)
+assert.deepEqual(canvasApiSkills, JSON.parse(await readFile('lib/canvas-api-skills/manifest.json', 'utf8')), 'Public skill manifest changed')
+assert.deepEqual(await agentSkillIdentity('src/host/canvasApi/skills', pkg.version, 1), canvasApiSkills, 'Public source/packaged skill differs')
 const checkDir = process.env.CANVAS_ARTIFACT_CHECK_DIR ?? join(tmpdir(), `${pkg.name}-artifact-${pkg.version}`)
 const sourceOnly = process.env.CANVAS_ARTIFACT_SOURCE_ONLY === '1'
 await mkdir(checkDir, { recursive: true })
@@ -49,7 +53,7 @@ const imgFxSource = await verifyImgFxSource(new URL('../lib/vendor/img-fx/', imp
 assert(clientSource.includes('IMGFX_PASS') && clientSource.includes('const int u_effect = '), 'Client must bundle img-fx per-effect/two-pass fixes')
 assert(!/\brequire\(["']img-fx["']\)/.test(clientSource), 'Client must not load the old registry img-fx')
 assert(clientSource.includes('data-dc-plugin-version') && clientSource.includes(JSON.stringify(pkg.version)), 'Project header must display the packaged plugin version')
-for (const name of ['lib/index.js', 'lib/client.js', 'lib/agent-preset.js', 'lib/worker.mjs', 'lib/schema.sql', 'lib/review-worker.mjs',
+for (const name of ['lib/index.js', 'lib/client.js', 'lib/agent-preset.js', 'lib/canvas-api-preset.js', 'lib/types/host/canvasApi/preset.d.ts', 'lib/worker.mjs', 'lib/schema.sql', 'lib/review-worker.mjs',
   'lib/review-schema.sql', 'lib/vendor/volcengine-signer.cjs', 'lib/volcengine-signer-LICENSE', 'lib/volcengine-signer-source.json']) assert(lib[name], `missing ${name}`)
 if (process.argv[2] === 'record') {
   await writeFile(join(checkDir, 'lib-first.json'), JSON.stringify(lib, null, 2))
@@ -58,7 +62,25 @@ if (process.argv[2] === 'record') {
   assert.deepEqual(lib, JSON.parse(await readFile(join(checkDir, 'lib-first.json'), 'utf8')), 'Build output changed')
   const skillScope = createScope(new Context(), {}), skillCtx = skillScope.ctx
   try {
+    skillCtx.reflect.provide('systemPrompt', { section: () => () => {}, tools: () => () => {} })
     new SkillRegistry(skillCtx)
+    new ToolRuntime(skillCtx)
+    const mounted = { id: randomUUID(), scope: scopeOf(skillCtx), active: true, catalog: false, tools: new Map() }
+    skillCtx.reflect.provide('canvasOperators', { mount: () => mounted, unmount: () => {}, userTurn: () => {},
+      actor: () => ({}), call: async () => ({ ok: true, apiVersion: '1.0', data: { compiled: true } }) })
+    const publicPreset = await import('../lib/canvas-api-preset.js')
+    publicPreset.apply(skillCtx)
+    assert.equal(mounted.tools.size, 9, 'Public adapter must mount nine local tools')
+    assert(mounted.tools.get('canvas_api_access').description.includes('用户点击允许后自动授权'), 'Compiled edit card guidance must be present')
+    for (const definition of mounted.tools.values()) assertObjectJsonSchema(definition.parameters)
+    const nativeAgent = { id: 'offline-public', ctx: skillCtx }
+    const nativeScope = createScope(skillCtx, nativeAgent, { parent: scopeOf(skillCtx) })
+    nativeAgent.ctx = nativeScope.ctx
+    const publicResult = await skillCtx.tools.execute({ agent: nativeAgent, name: 'canvas_api_capabilities', arguments: {},
+      signal: new AbortController().signal, callId: 'offline-public-call' })
+    assert.equal(publicResult.isError, false, JSON.stringify(publicResult))
+    assert.deepEqual(publicResult.value, { ok: true, apiVersion: '1.0', data: { compiled: true } })
+    assert.equal((await skillCtx.skills.get('canvas-api-operation', { scope: scopeOf(skillCtx) })).metadata.sha256, canvasApiSkills.skills[0].sha256)
     const { CanvasSkills } = await import('../lib/agent-preset.js')
     const agent = { id: 'offline-skills', ctx: skillCtx, session: { snapshotEvents: () => [] } }
     const familyMethods = { 'canvas-gpt-image-prompt': ['image', 'gpt-image'], 'canvas-banana-image-prompt': ['image', 'banana'],
@@ -173,7 +195,12 @@ if (process.argv[2] === 'record') {
     const { id } = await configuredCreate.json()
     const graph = await routes.get('/api/canvas/v2/graph').fetch(new Request(`http://localhost/api/canvas/v2/graph?canvas=${id}`))
     assert.equal(graph.status, 200); assert.equal((await graph.json()).graphRevision, 0)
-    assert.equal(routes.size, 48)
+    assert.equal(routes.size, 50)
+    const operatorSession = await (await routes.get('/api/canvas/v2/operator-session').fetch(new Request('http://localhost/api/canvas/v2/operator-session?sessionId=offline'))).json()
+    assert.equal(operatorSession.eligible, false)
+    assert.deepEqual(operatorSession.approvals, [])
+    assert.equal(operatorSession.activeOperationCanvasId, null)
+    assert.equal(operatorSession.activeCanvasId, null)
     assert.equal((await routes.get('/api/canvas/v2/agent-stage').fetch(
       new Request('http://localhost/api/canvas/v2/agent-stage?sessionId=offline&operationId=missing'))).status, 404)
     const spaceRoute = routes.get('/api/canvas/v2/agent-space-assets')
@@ -467,7 +494,7 @@ if (process.argv[2] === 'record') {
     const sourcePaths = [...await files('src'), ...await files('scripts'), ...await files('tests'), ...await files('docs'), ...await files('.trae/skills'), ...await files('designs', true), 'README.md', 'LICENSE', 'NOTICE.md', 'AGENTS.md', 'package.json', 'package-lock.json', 'tsconfig.json', 'tsconfig.base.json', 'tsconfig.host.json', 'tsconfig.client.json', 'vitest.config.ts', 'cordis.patch.yml']
     const source = await hashes(sourcePaths)
     const manifest = { name: pkg.name, version: pkg.version, ...(sourceOnly ? { verificationMode: 'source-only', installed: false } : {}),
-      node: process.version, npm: execFileSync('npm', ['--version'], { encoding: 'utf8' }).trim(), source, sourceHash: digest(JSON.stringify(source)), lib, libHash: digest(JSON.stringify(lib)), reproducible: true, compiledHostSmoke: 'passed', compiledSkillSmoke: 'passed', agentSkills, imgFxSource }
+      node: process.version, npm: execFileSync('npm', ['--version'], { encoding: 'utf8' }).trim(), source, sourceHash: digest(JSON.stringify(source)), lib, libHash: digest(JSON.stringify(lib)), reproducible: true, compiledHostSmoke: 'passed', compiledSkillSmoke: 'passed', compiledCanvasApiSmoke: 'passed', agentSkills, canvasApiSkills, imgFxSource }
     const manifestPath = sourceOnly ? join(checkDir, `${pkg.name}-${pkg.version}.source-only.manifest.json`) : `${pkg.name}-${pkg.version}.manifest.json`
     await writeFile(manifestPath, JSON.stringify(manifest, null, 2))
     console.log(`Reproducible lib ${manifest.libHash}; compiled Host/Worker/schema startup passed`)

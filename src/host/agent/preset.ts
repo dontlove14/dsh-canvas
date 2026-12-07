@@ -46,6 +46,7 @@ import { eventSeq, latestStageUser } from './stages'
 import { STAGE_TOOLS, StageControlSchema, type StageGoal, type StageItem } from '../../shared/creativeStage'
 import { ImagePurposesSchema, imageRequirements } from '../../shared/imageAssets'
 import { prepareExecutionNode, executionNodeIds } from './executionPreparation'
+import { commitCanvasNode, nodeMutation } from '../canvasApi/kernel'
 
 declare module '@deepseek-ai/dsh-llm' {
   interface MessageSourceMap { 'canvas-agent': { kind: 'canvas-agent' } }
@@ -845,7 +846,7 @@ export function apply(ctx: Context, input: { role?: AgentMember['role'] } = {}) 
       await scene?.saveIntent()
       coordinator.presentation.operation(exec.agent.id, { operationId: args.operationId, action: 'create', phase: 'started',
         point: { x: node.position.x + 36, y: node.position.y + 28 }, text: false, nodeIds: [node.id], graphRevision: state.graphRevision })
-      await service.mutateGraph(c.canvasId, { mutationId: args.operationId, baseRevision: args.revision, nodes: [{ value: node, hash: hash(node) }], edges: edges.map((value) => ({ value, hash: hash(value) })), deleteNodes: [], deleteEdges: [] }, () => {
+      await commitCanvasNode(service, c.canvasId, nodeMutation(args.operationId, args.revision, { node, edges }), () => {
         exec.signal.throwIfAborted(); coordinator.assert(exec.agent, c)
         coordinator.executionRevision(exec.agent, 'canvas_create_node', args)
         coordinator.videoSound.node(rootAgent(exec), c, node, model, true)
@@ -887,7 +888,7 @@ export function apply(ctx: Context, input: { role?: AgentMember['role'] } = {}) 
         args.sceneRef, args.imagePurpose, workspace, exec.signal, coordinator.binding(exec.agent).artifactIds) : undefined
       if (scene) coordinator.generationModels.imageNode(rootAgent(exec), c.canvasId, node, soundModel, scene.purpose, edit.references)
       await scene?.saveIntent()
-      await service.mutateGraph(c.canvasId, { mutationId: args.operationId, baseRevision: args.revision, nodes: [{ value: node, hash: hash(node) }], edges: edit.edges.map((value) => ({ value, hash: hash(value) })), deleteNodes: [], deleteEdges: [] }, () => {
+      await commitCanvasNode(service, c.canvasId, nodeMutation(args.operationId, args.revision, { node, edges: edit.edges }), () => {
         exec.signal.throwIfAborted(); coordinator.assert(exec.agent, c); coordinator.executionRevision(exec.agent, 'canvas_update_node', args); checkModel()
         if (edit.creative && edit.model) coordinator.generationModels.require(rootAgent(exec), edit.model.kind as 'image' | 'video', edit.model.id)
         if (args.patch.params !== undefined || args.patch.modelId !== undefined) coordinator.videoSound.node(rootAgent(exec), c, node, soundModel, true)

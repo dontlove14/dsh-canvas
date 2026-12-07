@@ -22,10 +22,22 @@ export const MutationSchema = z.object({
   viewport: z.object({ value: CanvasGraphSchema.shape.viewport, hash: HashSchema }).strict().optional(),
 }).strict()
 export type GraphMutation = z.infer<typeof MutationSchema>
-export const TaskSummarySchema = TaskSchema.omit({ snapshot: true, error: true, providerTaskId: true }).extend({ requestId: z.string().uuid().optional() })
+export const SeedanceDraftInfoSchema = z.object({
+  createdAt: z.number().finite().positive().optional(), expiresAt: z.number().finite().positive().optional(),
+  finalResolutions: z.array(z.string().max(16)).max(2),
+}).strict()
+export type SeedanceDraftInfo = z.infer<typeof SeedanceDraftInfoSchema>
+export const SeedanceFinalizeSchema = z.object({
+  taskId: z.string().uuid(), assetId: z.string().uuid(), resolution: z.enum(['1080p', '4k']),
+}).strict()
+export type SeedanceFinalize = z.infer<typeof SeedanceFinalizeSchema>
+export const TaskSummarySchema = TaskSchema.omit({ snapshot: true, error: true, providerTaskId: true }).extend({
+  requestId: z.string().uuid().optional(), seedanceDraft: SeedanceDraftInfoSchema.optional(),
+})
 export type TaskSummary = z.infer<typeof TaskSummarySchema>
 export interface CanvasSnapshot extends Omit<WorkspaceState, 'tasks'> {
   agentControl?: CanvasControl
+  operator?: { external: boolean; settling: boolean }
   tasks: TaskSummary[]
   commitHash: string
   hashes: { nodes: Record<string, string>; edges: Record<string, string>; viewport: string }

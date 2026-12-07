@@ -10,12 +10,13 @@ import { installCanvasFollowGestures } from './canvasFollowGestures'
 const emptySubscribe = () => () => {}
 const emptySnapshot = () => null
 const emptyRunningSnapshot = () => false
-export function useCanvasPresentation({ api, presentation, viewId, sessionId, workspace, active, control, revision, graph, flow, container, focus, flush, refresh, report }: {
+export function useCanvasPresentation({ api, presentation, viewId, sessionId, workspace, active, control, revision, graph, flow, container, focus, flush, refresh, report, external = false }: {
   api: CanvasApi; presentation?: CanvasPresentationClient; viewId: string; sessionId?: string
   workspace: string; active: boolean; control?: CanvasControl; revision: number; graph: CanvasGraph
   flow: ReactFlowInstance<any, any>; container: RefObject<HTMLDivElement | null>
   focus: (ids: string[]) => void
   flush?: () => Promise<number>; refresh?: () => Promise<void>; report?: (error: unknown) => void
+  external?: boolean
 }) {
   const intent = useSyncExternalStore(presentation?.subscribe ?? emptySubscribe, presentation?.getSnapshot ?? emptySnapshot, emptySnapshot)
   const running = useSyncExternalStore(presentation?.subscribe ?? emptySubscribe, presentation?.getRunningSnapshot ?? emptyRunningSnapshot, emptyRunningSnapshot)
@@ -28,7 +29,7 @@ export function useCanvasPresentation({ api, presentation, viewId, sessionId, wo
   const following = matching && !!presentation?.following(intent)
   const gestures = useRef<ReturnType<typeof installCanvasFollowGestures>>()
   useEffect(() => {
-    if (!presentation || !sessionId || !control || control.sessionId !== sessionId || !flush || !refresh) return
+    if (!presentation || !sessionId || !control || control.sessionId !== sessionId || !flush || !refresh || external) return
     return presentation.manualSeatFor(viewId, { control, active, report: report ?? (() => {}),
       resume: async (valid, source) => {
         const savedRevision = await flush()
@@ -36,7 +37,7 @@ export function useCanvasPresentation({ api, presentation, viewId, sessionId, wo
         await api.delegate(workspace, sessionId, savedRevision, control.epoch, source)
         await refresh()
       } })
-  }, [presentation, viewId, sessionId, workspace, active, control?.mode, control?.epoch, control?.sessionId, flush, refresh, report, api])
+  }, [presentation, viewId, sessionId, workspace, active, control?.mode, control?.epoch, control?.sessionId, flush, refresh, report, api, external])
   useEffect(() => {
     const element = container.current
     if (!element || !presentation || !active || !control || control.sessionId !== sessionId) return
