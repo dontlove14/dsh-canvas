@@ -18,6 +18,7 @@ let root: Root | undefined
 afterEach(async () => {
   await act(async () => root?.unmount()); root = undefined
   document.body.replaceChildren(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals()
+  delete (SVGElement.prototype as any).getBBox
 })
 const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]')
 const button = (text: string) => [...dialog()!.querySelectorAll<HTMLButtonElement>('button')].find((item) => item.textContent === text)!
@@ -34,6 +35,7 @@ async function fixture(mentioned = false) {
   vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(1000)
   vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(700)
   vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 1000, 700))
+  Object.defineProperty(SVGElement.prototype, 'getBBox', { configurable: true, value: () => ({ x: 0, y: 0, width: 20, height: 10 }) })
   vi.stubGlobal('DOMMatrixReadOnly', class { m22 = 1 })
   vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
   const nodes: CanvasNode[] = [0, 1, 2].map((index) => ({

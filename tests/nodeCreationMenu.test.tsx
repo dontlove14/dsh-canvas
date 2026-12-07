@@ -20,6 +20,7 @@ let root: Root | undefined
 afterEach(async () => {
   await act(async () => root?.unmount()); root = undefined
   document.body.replaceChildren(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals()
+  delete (SVGElement.prototype as any).getBBox
   delete (navigator as any).clipboard
 })
 const menu = () => document.querySelector<HTMLElement>('.dc-node-creation-menu')
@@ -37,6 +38,7 @@ async function fixture(native = true, mime = 'image/png', sourceCount = 1, custo
     return this.classList.contains('react-flow__handle') ? new DOMRect(310, 85, 10, 10) : new DOMRect(0, 0, 1000, 700)
   })
   vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
+  Object.defineProperty(SVGElement.prototype, 'getBBox', { configurable: true, value: () => ({ x: 0, y: 0, width: 20, height: 10 }) })
   Object.assign(HTMLDialogElement.prototype, { showModal() {}, close() {} })
   const source: CanvasNode = { id: crypto.randomUUID(), kind: 'image-asset', title: '来源', position: { x: 0, y: 0 },
     assetId: crypto.randomUUID(), modelId: null, params: null, prompt: '', selectedResultId: null }

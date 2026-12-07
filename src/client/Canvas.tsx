@@ -462,9 +462,10 @@ export function CanvasWorkspace({ api, workspace, title, onBack, active = true, 
     const previous = new Map(edgeCache.current.map((edge) => [edge.id, edge]))
     const historySources = new Set(graph.nodes.filter((node) => isGeneration(node.kind) && (projection.byNode.get(node.id)?.cards.length ?? 0) > 1).map((node) => node.id))
     const next = graph.edges.map((edge): RelationshipFlowEdge => {
+      const asset = projection.assetById.get(edge.assetId)
       const value: RelationshipFlowEdge = { ...edge, type: 'relationship',
         sourceHandle: historySources.has(edge.source) ? resultHandle(edge.assetId) : undefined,
-        selected: selectedEdges.includes(edge.id), label: projection.assetById.get(edge.assetId)?.kind === 'image' ? undefined : '素材' }
+        selected: selectedEdges.includes(edge.id), label: asset ? { image: '图片', video: '视频', audio: '音频' }[asset.kind] : '素材' }
       const old = previous.get(edge.id)
       return old && sameFields(old, value) ? old : value
     })
