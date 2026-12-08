@@ -10,6 +10,8 @@ import { agentDisplayName } from '../../shared/collaboration'
 import { executionResources, executionGroup, independentCreateBatches } from './executionScheduler'
 import { taskSkills, capabilities } from './capabilities'
 import { planningKinds, matchingPromptSkills, MODEL_PROMPT_SKILLS } from './modelPromptSkills'
+import { audioSubmissionIdentity } from './audioAuthorization'
+import { isTtsParams } from '../../shared/contracts'
 import { artifactReceipt } from './handoffStore'
 import { collaborationText } from './collaboration'
 import { prepareExecutionNode, creativeUpdate } from './executionPreparation'
@@ -267,7 +269,7 @@ export function installDelegationTools(deps: CreativeToolsContext) {
   const validateBatch = (args: ExecutionBatch, canvasId: string) => {
     if (new Set(args.commands.map((command) => command.input.operationId)).size !== args.commands.length) throw new CanvasError('执行清单中的操作 ID 必须唯一')
     if (args.commands.some((command) => command.input.canvasId && command.input.canvasId !== canvasId)) throw new CanvasError('执行清单不属于受控画布', 409, 'AGENT_SESSION_BUSY')
-    if (args.commands.some((command) => command.tool === 'canvas_generate') && !args.allowTts) throw new CanvasError('本批次未获得 FishTTS 授权', 403, 'AGENT_EXECUTION_SCOPE')
+    if (args.commands.some((command) => command.tool === 'canvas_generate') && !args.allowTts) throw new CanvasError('本批次未获得音频执行授权', 403, 'AGENT_EXECUTION_SCOPE')
     for (const command of args.commands) if ('sceneRef' in command.input && command.input.sceneRef) {
       const ref = command.input.sceneRef
       if ([ref.artifactId, ref.parentCoverageId].some((id) => id && !args.artifactIds.includes(id)))
@@ -300,10 +302,23 @@ export function installDelegationTools(deps: CreativeToolsContext) {
             shadow.assets, shadow.tasks, coordinator.canvas.store.listModels(), command.input.operationId)
           continue
         }
+        if (command.tool === 'canvas_generate') {
+          const node = shadow.graph.nodes.find((n) => n.id === command.input.nodeId)
+          if (node && isTtsParams(node.params) && node.params.service === 'seed-audio') {
+            const model = coordinator.generationModels.requireAudio(exec.agent, coordinator.canvas.store.seedAudio.service().model.id)
+            coordinator.audioAuthorization.require(exec.agent, control, audioSubmissionIdentity(node, shadow.graph, shadow.assets, model))
+            await coordinator.canvas.prepareSeedAudio(control.canvasId, node, shadow.graph, shadow.assets, exec.signal)
+            const plan = coordinator.generationModels.pin(exec.agent, 'audio')
+            if (!plans.some((p) => p.kind === 'audio')) plans.push(plan)
+          }
+          continue
+        }
         if (command.tool !== 'canvas_create_node' && command.tool !== 'canvas_update_node') continue
         const input = command.input
         const edit = prepareExecutionNode(coordinator, coordinator.rootAgent(exec.agent), control, shadow, command,
           () => randomUUID(), undefined, true)
+        if (edit.creative && isTtsParams(edit.node.params) && edit.node.params.service === 'seed-audio' && !plans.some((p) => p.kind === 'audio'))
+          plans.push(coordinator.generationModels.pin(exec.agent, 'audio'))
         if (edit.creative) await verifyPropNode(coordinator, workspace, coordinator.rootAgent(exec.agent), projectId,
           control.canvasId, edit.node, input.imagePurpose, input.propRef, args.artifactIds, exec.signal)
         if (edit.creative && edit.model) {
@@ -429,7 +444,7 @@ export function installDelegationTools(deps: CreativeToolsContext) {
     if (new Set(ids).size !== ids.length) throw new CanvasError('不同执行任务不能共用操作 ID')
     for (const task of args.tasks) {
       if (task.commands.some((command) => command.input.canvasId && command.input.canvasId !== c.canvasId)) throw new CanvasError('执行清单不属于受控画布')
-      if (!task.allowTts && task.commands.some((command) => command.tool === 'canvas_generate')) throw new CanvasError('本任务未获得 FishTTS 授权', 403, 'AGENT_EXECUTION_SCOPE')
+      if (!task.allowTts && task.commands.some((command) => command.tool === 'canvas_generate')) throw new CanvasError('本任务未获得音频执行授权', 403, 'AGENT_EXECUTION_SCOPE')
     }
     const validate = () => { admission(exec); coordinator.assert(exec.agent, c) }
     const project = await projectFor(exec, c)

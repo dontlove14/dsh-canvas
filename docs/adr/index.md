@@ -1,5 +1,7 @@
 # ADR 决策记录
 
+按模型隔离的音频生成、五用途、真实多成果及原生收费授权见[ADR-0131](0131-model-bound-audio-generation-and-post-production.md)（已采纳；0.2.185；2026-12-08）。
+
 图片原顶部操作栏多角度相机、模型族提示词、同节点独立任务和原图保留见[ADR-0130](0130-multiangle-camera-and-same-node-image-editing.md)（已采纳；0.2.182；2026-12-07）。
 
 当前会话真实打开画布自动只读、稳定#提示与原生编辑授权卡片见[ADR-0129](0129-opened-canvas-read-and-native-edit-cards.md)（已采纳；0.2.180；2026-12-07）。

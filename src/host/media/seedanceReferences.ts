@@ -9,6 +9,7 @@ import type { Asset } from '../../shared/contracts'
 import { videoReferenceLimit } from '../../shared/video'
 import { CanvasError } from '../store'
 import { receive } from './files'
+import { seedAudioReferenceLimit } from '../../shared/seedAudio'
 
 /** Private metadata derived from the exact pinned bytes, never written back to the graph. */
 export interface SeedanceReference extends Asset { frameRate?: number; videoCodec?: string; audioCodec?: string }
@@ -39,7 +40,7 @@ export async function inspectSeedanceReference(source: Readable, asset: Asset, s
   const directory = await mkdtemp(join(tmpdir(), 'dsh-canvas-reference-'))
   const path = join(directory, 'reference.raw')
   try {
-    const actual = await receive(source, path, videoReferenceLimit(asset.kind, protocol), asset.kind, signal)
+    const actual = await receive(source, path, protocol.startsWith('seed-audio') ? seedAudioReferenceLimit(asset.kind, protocol === 'seed-audio-separate') : videoReferenceLimit(asset.kind, protocol), asset.kind, signal)
     if (actual.fileHash !== sha256 || actual.bytes !== asset.bytes || actual.mime !== asset.mime)
       throw new CanvasError('任务参考素材身份已改变', 409, 'MEDIA_CHANGED')
     if (asset.kind === 'image') {
@@ -60,7 +61,7 @@ export async function inspectSeedanceReference(source: Readable, asset: Asset, s
     const codec = /Video:\s*(\w+)/.exec(video)?.[1], dimensions = /(?:,\s*|\s)(\d{3,5})x(\d{3,5})(?=[\s,\[])/.exec(video)
     const frameRate = Number(/([\d.]+)\s*fps/.exec(video)?.[1])
     if (!codec || !dimensions || !Number.isFinite(frameRate)
-      || (protocol === 'kling-video' ? frameRate < 24 || frameRate > 60 : protocol === 'wan-video' ? frameRate < 16 : frameRate < (protocol === 'minimax-video' ? 23.976 : 24) || frameRate > 60
+      || (protocol.startsWith('seed-audio') ? frameRate < 12 || frameRate > 60 : protocol === 'kling-video' ? frameRate < 24 || frameRate > 60 : protocol === 'wan-video' ? frameRate < 16 : frameRate < (protocol === 'minimax-video' ? 23.976 : 24) || frameRate > 60
         || !['h264', 'hevc'].includes(codec) || audio && !['aac', 'mp3'].includes(audio[1])))
       throw new CanvasError(protocol === 'kling-video' ? 'Kling 参考视频帧率需在24至60 FPS之间' : protocol === 'wan-video' ? 'Wan 参考视频帧率需至少16 FPS'
         : `参考视频需使用 H.264/H.265 编码、${protocol === 'minimax-video' ? '23.976' : '24'}至60 FPS，音轨需为 AAC/MP3`, 422)

@@ -53,7 +53,7 @@ export class ReferenceCatalog {
       const asset = node.assetId ? this.assets.get(node.assetId) : undefined
       this.currentCache.set(node.id, asset); return asset
     }
-    const task = this.currentBatch(node), results = task ? this.results(node, task) : []
+    const task = this.currentBatch(node), results = task ? this.results(node, task).filter((a) => node.kind !== 'tts-generation' || a.kind === 'audio') : []
     const asset = results.find((asset) => asset.id === node.selectedResultId) ?? results[0]
     this.currentCache.set(node.id, asset); return asset
   }

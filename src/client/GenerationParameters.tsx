@@ -1,53 +1,21 @@
-import { useEffect, useId, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
+import { useId } from 'react'
 import type { GenerationParams, PublicModel } from '../shared/contracts'
 import { chooseResolution, paramsSummary, ratioChoices, sizeChoices } from './generationParams'
 import { UiButton, UiSlider, UiCheckbox, UiSegments } from './ui'
-import { useCanvasTextSelectionScope } from './canvasTextSelection'
+import { ParameterPopover } from './ParameterPopover'
 import { videoSizeAllowed } from '../shared/video'
 import { setSeedanceDraft, supportsSeedanceDraft } from '../shared/seedanceDraft'
 
 export function GenerationParameters({ model, params, disabled, onChange, sizeOnly = false }: {
   model: PublicModel; params: GenerationParams; disabled: boolean; onChange: (params: GenerationParams) => void; sizeOnly?: boolean
 }) {
-  const textScope = useCanvasTextSelectionScope()
-  const [open, setOpen] = useState(false)
-  const trigger = useRef<HTMLButtonElement>(null)
-  const popup = useRef<HTMLDivElement>(null)
-  const [position, setPosition] = useState({ left: 0, top: 0 })
   const id = useId()
   const choices = sizeChoices(model).filter((choice) => videoSizeAllowed(model, params, choice.ratio)
     && (!params.draft || choice.resolution === '480p'))
   const current = choices.find((choice) => choice.size === params.size)
   const summary = sizeOnly ? [current?.ratio ?? params.size, current?.resolution].filter(Boolean).join(' · ') : paramsSummary(model, params)
-  useEffect(() => { setOpen(false) }, [model.id, disabled])
-  useEffect(() => {
-    if (!open) return
-    const place = () => {
-      const rect = trigger.current?.getBoundingClientRect()
-      const height = popup.current?.offsetHeight ?? 380
-      const width = popup.current?.offsetWidth ?? 320
-      if (rect) setPosition({ left: Math.max(12, Math.min(window.innerWidth - width - 12, rect.left)),
-        top: Math.max(12, rect.top >= height + 20 ? rect.top - height - 10 : Math.min(window.innerHeight - height - 12, rect.bottom + 10)) })
-    }
-    place()
-    popup.current?.querySelector<HTMLElement>('[aria-pressed="true"]')?.focus()
-    const outside = (event: PointerEvent) => {
-      if (!popup.current?.contains(event.target as Node) && !trigger.current?.contains(event.target as Node)) setOpen(false)
-    }
-    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setOpen(false); trigger.current?.focus() } }
-    document.addEventListener('pointerdown', outside)
-    document.addEventListener('keydown', escape, true)
-    window.addEventListener('resize', place)
-    window.addEventListener('scroll', place, true)
-    return () => { document.removeEventListener('pointerdown', outside); document.removeEventListener('keydown', escape, true); window.removeEventListener('resize', place); window.removeEventListener('scroll', place, true) }
-  }, [open])
-  return <>
-    <UiButton ref={trigger} className="dc-params-trigger" disabled={disabled} aria-label={`生成参数：${summary}`} aria-haspopup="dialog" aria-expanded={open} aria-controls={open ? id : undefined}
-      onClick={() => setOpen((value) => !value)}><span className="dc-ratio-mini" aria-hidden="true" />{summary}<span aria-hidden="true">{open ? '⌃' : '⌄'}</span></UiButton>
-    {open && createPortal(<div ref={popup} id={id} role="dialog" aria-label="生成参数" className={`dc-overlay-scope dc-generation-params nodrag nopan nowheel ${textScope}`}
-      style={position} onClick={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()}
-      onKeyDown={(event) => event.stopPropagation()} onBlur={(event) => { if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setOpen(false) }}>
+  return <ParameterPopover label="生成参数" summary={summary} disabled={disabled} resetKey={model.id}
+    icon={<span className="dc-ratio-mini" aria-hidden="true" />}>
       {!sizeOnly && supportsSeedanceDraft(model) && <fieldset><legend>生成类型</legend>
         <UiSegments id={`${id}-draft`} label="生成类型" value={params.draft ? 'draft' : 'final'} disabled={disabled}
           options={[{ value: 'final', label: '成片' }, { value: 'draft', label: '样片' }]}
@@ -87,6 +55,5 @@ export function GenerationParameters({ model, params, disabled, onChange, sizeOn
         <UiCheckbox label="生成同步音频" checked={params.generateAudio ?? true} disabled={disabled}
           onChange={(generateAudio) => onChange({ ...params, generateAudio })} />
       </fieldset>}
-    </div>, document.body)}
-  </>
+  </ParameterPopover>
 }

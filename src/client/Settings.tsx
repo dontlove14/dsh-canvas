@@ -8,18 +8,20 @@ import { ObjectStorageSettings } from './ObjectStorageSettings'
 import { TtsSettings } from './TtsSettings'
 import { SecretInput, SecretValue } from './SecretField'
 import { SeedanceReviewSettings } from './SeedanceReviewSettings'
+import { DoubaoVoiceSettings } from './DoubaoVoiceSettings'
 
-export type SettingsTab = 'storage' | 'models' | 'tts' | 'review'
+export type SettingsTab = 'storage' | 'models' | 'tts' | 'review' | 'doubao-voices'
 export function CanvasSettings({ api, onChanged, initialTab = 'storage', showTitle = true }: { api: CanvasApi; onChanged?: () => void; initialTab?: SettingsTab; showTitle?: boolean }) {
   const [tab, setTab] = useState(initialTab)
   return <section className="dc-settings dc-canvas-settings" aria-label="无限画布">
     {showTitle && <h2>无限画布</h2>}
     <div className="dc-settings-tabs" role="tablist" aria-label="无限画布设置分类">
-      {([['storage', '对象存储'], ['models', '模型设置'], ['tts', 'TTS 设置'], ['review', 'Seedance 预审']] as const).map(([id, label]) =>
+      {([['storage', '对象存储'], ['models', '模型设置'], ['tts', '音频设置'], ['doubao-voices', 'Doubao 音色列表'], ['review', 'Seedance 预审']] as const).map(([id, label]) =>
         <button type="button" role="tab" aria-selected={tab === id} key={id} onClick={() => setTab(id)}>{label}</button>)}
     </div>
     <div key={tab} className="dc-settings-panel" role="tabpanel">{tab === 'storage' ? <ObjectStorageSettings api={api} onChanged={onChanged} />
-      : tab === 'models' ? <ModelSettings api={api} onChanged={onChanged} /> : tab === 'review' ? <SeedanceReviewSettings api={api} onChanged={onChanged} /> : <TtsSettings api={api} onChanged={onChanged} />}</div>
+      : tab === 'models' ? <ModelSettings api={api} onChanged={onChanged} /> : tab === 'doubao-voices' ? <DoubaoVoiceSettings api={api} onChanged={onChanged} />
+        : tab === 'review' ? <SeedanceReviewSettings api={api} onChanged={onChanged} /> : <TtsSettings api={api} onChanged={onChanged} />}</div>
   </section>
 }
 

@@ -17,7 +17,7 @@ export const CreativeTaskSchema = z.object({
   nodeIds: z.array(z.string().uuid()).max(100).default([]),
   assetIds: z.array(z.string().uuid()).max(100).default([]),
   skillNames: z.array(z.string().regex(/^canvas-[a-z0-9-]+$/)).max(12).optional(),
-  modelKinds: z.array(z.enum(['image', 'video'])).max(2).optional(),
+  modelKinds: z.array(z.enum(['image', 'video', 'audio'])).max(3).optional(),
   imagePurposes: ImagePurposesSchema.optional(),
   propRefs: z.array(PropRefSchema).min(1).max(100).optional(),
   continuationTaskId: z.string().uuid().optional(),

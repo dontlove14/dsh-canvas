@@ -10,9 +10,9 @@ export function paginationPages(page: number, count: number): Array<number | 'el
     ...(end < count - 1 ? ['ellipsis-right' as const] : []), count]
 }
 export interface UiPaginationProps {
-  total: number; page: number; pageSize: number; onPage: (page: number) => void; onPageSize: (size: number) => void; disabled?: boolean
+  total: number; page: number; pageSize: number; onPage: (page: number) => void; onPageSize: (size: number) => void; disabled?: boolean; label?: string
 }
-export function UiPagination({ total, page, pageSize, onPage, onPageSize, disabled }: UiPaginationProps) {
+export function UiPagination({ total, page, pageSize, onPage, onPageSize, disabled, label = '任务分页' }: UiPaginationProps) {
   const count = Math.max(1, Math.ceil(total / pageSize))
   const [jump, setJump] = useState(String(page))
   useEffect(() => { setJump(String(page)) }, [page])
@@ -21,7 +21,7 @@ export function UiPagination({ total, page, pageSize, onPage, onPageSize, disabl
     const next = Math.min(count, Math.max(1, Number(jump)))
     setJump(String(next)); if (next !== page) onPage(next)
   }
-  return <nav className="dc-pagination" aria-label="任务分页">
+  return <nav className="dc-pagination" aria-label={label}>
     <span className="dc-pagination-total">共 {total} 条</span>
     <UiSelect label="每页条数" value={pageSize} disabled={disabled}
       options={[10, 20, 50, 100].map((size) => ({ value: String(size), label: `${size}条/页` }))} onChange={(size) => onPageSize(Number(size))} />

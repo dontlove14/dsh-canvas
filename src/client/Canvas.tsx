@@ -42,6 +42,9 @@ import { AudioNode } from './AudioNode'
 import { AudioPlayer } from './AudioPlayer'
 import { TtsNode } from './TtsNode'
 import { TtsEditor } from './TtsEditor'
+import { AudioActionsContext } from './AudioActions'
+import { defaultSeedAudioParams, type SeedAudioParams } from '../shared/seedAudio'
+import { nodeFor } from '../shared/nodeFactory'
 import { TtsIcon } from './TtsIcon'
 import { TaskDialog, type TaskDetailTarget } from './TaskDialog'
 import { nodeEditorPosition, readonlyEditorBounds } from './nodeOverlayLayout'
@@ -369,6 +372,28 @@ export function CanvasWorkspace({ api, workspace, title, onBack, active = true, 
   const { tasks, submitting, generate } = useGenerationSubmission({
     api, workspace, tasks: state?.tasks ?? EMPTY_TASKS, flush: canvas.flush, refresh: canvas.refresh, report,
   })
+  const [audioDraft, setAudioDraft] = useState<{ sourceId: string; asset: Asset; node: CanvasNode }>()
+  const audioEnvironment = useMemo(() => ({ disabled: readOnly || submitting, open: (sourceId: string, asset: Asset, purpose: SeedAudioParams['purpose']) => {
+    if (readOnly || submitting) return
+    const source = canvas.getGraph().nodes.find((n) => n.id === sourceId)
+    if (!source) return
+    const node = nodeFor(canvas.getGraph(), 'tts-generation', { x: source.position.x + 420, y: source.position.y })
+    node.params = { type: 'tts', speed: 1, volume: 0, service: 'seed-audio', seedAudio: { ...defaultSeedAudioParams(), purpose, video: purpose === 'dub' } }
+    setAudioDraft({ sourceId, asset, node })
+  } }), [readOnly, submitting, canvas.getGraph])
+  useEffect(() => {
+    if (audioDraft && (!active || !pageVisible || readOnly || !graph.nodes.some((n) => n.id === audioDraft.sourceId)
+      || !assets.some((a) => a.id === audioDraft.asset.id))) setAudioDraft(undefined)
+  }, [active, pageVisible, readOnly, graph.nodes, assets, audioDraft])
+  const addResultAsset = useCallback((asset: Asset) => {
+    if (readOnly || !['video', 'audio'].includes(asset.kind)) return
+    edit((current) => {
+      const owner = current.nodes.find((n) => n.id === asset.nodeId)
+      const node: CanvasNode = { id: crypto.randomUUID(), kind: asset.kind === 'video' ? 'video-asset' : 'audio-asset', title: asset.filename,
+        position: { x: (owner?.position.x ?? 0) + 420, y: owner?.position.y ?? 0 }, prompt: '', modelId: null, params: null, assetId: asset.id, selectedResultId: null }
+      return { ...current, nodes: [...current.nodes, node] }
+    })
+  }, [readOnly, edit])
   const [draftTarget, setDraftTarget] = useState<{ task: TaskSummary; asset: Asset } | null>(null)
   const [cameraTarget, setCameraTarget] = useState<{ nodeId: string; asset: Asset; anchor?: CameraAnchor } | null>(null)
   const closeCamera = useCallback(() => setCameraTarget(null), [])
@@ -632,7 +657,7 @@ export function CanvasWorkspace({ api, workspace, title, onBack, active = true, 
     } catch (error) { report(error); setLeaving(false) }
   }
   const selectionEnvironment = useMemo(() => ({ selecting: marquee.selecting, selectedIds: selected, readOnly }), [marquee.selecting, selected, readOnly])
-  return <MultiangleProvider value={cameraEnvironment}><SeedanceDraftContext.Provider value={draftEnvironment}><TaskDetailNavigationContext.Provider value={openTaskDetail}><ReviewContext.Provider value={reviewEnvironment}><LoadingResolutionContext.Provider value={loadingResolution}><NodeLoadingContext.Provider value={loadingEnvironment}><CanvasSelectionContext.Provider value={selectionEnvironment}><div className="dc-root" ref={loadingRoot} data-agent-readonly={readOnly}>
+  return <AudioActionsContext.Provider value={audioEnvironment}><MultiangleProvider value={cameraEnvironment}><SeedanceDraftContext.Provider value={draftEnvironment}><TaskDetailNavigationContext.Provider value={openTaskDetail}><ReviewContext.Provider value={reviewEnvironment}><LoadingResolutionContext.Provider value={loadingResolution}><NodeLoadingContext.Provider value={loadingEnvironment}><CanvasSelectionContext.Provider value={selectionEnvironment}><div className="dc-root" ref={loadingRoot} data-agent-readonly={readOnly}>
     <header className="dc-header"><UiButton className="dc-ui-back" autoFocus={active} disabled={uploading || submitting || leaving} title={uploading ? '请等待文件接收完成' : submitting ? '请等待任务提交完成' : '保存并返回项目列表'} onClick={() => void returnToProjects()}>← <span>{leaving ? '保存中…' : '项目列表'}</span></UiButton>
       <div className="dc-title dc-workspace-title"><div><strong title={title}>{title}</strong><small>无限画布</small></div></div>
       <AgentControlBar api={api} canvasId={workspace} sessionId={sessionId} control={state?.agentControl} flush={canvas.flush} refresh={canvas.refresh} report={report} disabled={uploading || submitting || leaving || !state} />
@@ -706,6 +731,8 @@ export function CanvasWorkspace({ api, workspace, title, onBack, active = true, 
         </svg></ViewportPortal>}
         {active && pageVisible && !cameraTarget && !agentPresentation.taskId && !marquee.selecting && activeNode && (inspectionAnchor || history.restoring) &&
           <GenerationSnapshotEditor api={api} workspace={workspace} snapshot={history.snapshot} assets={assets} error={history.error} restoring={history.restoring}
+            task={history.inspection ? tasks.find((t) => (t.requestId ?? t.id) === history.inspection!.identity && t.nodeId === activeNode.id) : undefined}
+            onAddAsset={readOnly ? undefined : addResultAsset}
             readOnly={readOnly} onOpen={onOpen}
             anchor={inspectionAnchor ?? { position: activeNode.position, size: mediaSizes[activeNode.id] ?? { width: 320, height: 180 } }} />}
         {active && pageVisible && agentPresentation.taskId && activeNode && <PresentedTaskEditor taskId={agentPresentation.taskId} nodeId={activeNode.id}
@@ -720,7 +747,7 @@ export function CanvasWorkspace({ api, workspace, title, onBack, active = true, 
           ttsConfigured={ttsConfigured} ttsConfigurationError={ttsConfigurationError}
           nodeSize={mediaSizes[activeNode.id]} onResult={onResult}
           patchNode={patchNode} edit={edit} generate={generate} report={report} uploading={false} submitting={submitting}
-          askImport={askImport} taskAction={taskAction} onOpen={onOpen} />}
+          askImport={askImport} taskAction={taskAction} onOpen={onOpen} onAddAsset={addResultAsset} />}
       </ReactFlow>}
       <div className="dc-canvas-capsules">
         {active && pageVisible && handoffNoticeId && handoffNoticeId !== dismissedHandoffNotice && <div className="dc-generation-handoff" role="status">{GENERATION_HANDOFF_REMINDER}</div>}
@@ -784,7 +811,23 @@ export function CanvasWorkspace({ api, workspace, title, onBack, active = true, 
           : <VideoPlayer key={preview.id} src={api.media(workspace, preview.id)} api={api} canvas={workspace} assetId={preview.id} autoPlay preview label={preview.filename} />}
       </UiMediaModal>)}
     <SeedanceFinalizeDialog target={draftTarget} readOnly={readOnly} onClose={closeDraft} />
-  </div></CanvasSelectionContext.Provider></NodeLoadingContext.Provider></LoadingResolutionContext.Provider></ReviewContext.Provider></TaskDetailNavigationContext.Provider></SeedanceDraftContext.Provider></MultiangleProvider>
+    {audioDraft && active && pageVisible && !readOnly && <CanvasTextSelectionProvider><Modal label="声音任务" onClose={() => { if (!submitting) setAudioDraft(undefined) }} className="dc-audio-task-modal">
+      <TtsEditor node={audioDraft.node} api={api} workspace={workspace} submitting={submitting} configured={ttsConfigured} configurationError={ttsConfigurationError}
+        references={[{ id: audioDraft.node.id, source: audioDraft.sourceId, target: audioDraft.node.id, assetId: audioDraft.asset.id }]} assets={assets} onOpen={onOpen}
+        patchNode={(_id, fields) => setAudioDraft((current) => current ? { ...current, node: { ...current.node, ...fields } } : current)}
+        onError={report} generate={async (node) => {
+          if (readOnly || submitting) return
+          const current = canvas.getGraph(), source = current.nodes.find((n) => n.id === audioDraft.sourceId)
+          if (!source || !(source.assetId === audioDraft.asset.id || tasks.some((t) => t.nodeId === source.id && t.resultIds.includes(audioDraft.asset.id)))) {
+            report(new Error('源素材已变化，请重新打开声音任务')); return
+          }
+          const edge = { id: crypto.randomUUID(), source: source.id, target: node.id, assetId: audioDraft.asset.id }
+          edit({ ...current, nodes: [...current.nodes, node], edges: [...current.edges, edge] })
+          setAudioDraft(undefined); setSelected([node.id]); setSelectedEdges([])
+          await generate(node)
+        }} />
+    </Modal></CanvasTextSelectionProvider>}
+  </div></CanvasSelectionContext.Provider></NodeLoadingContext.Provider></LoadingResolutionContext.Provider></ReviewContext.Provider></TaskDetailNavigationContext.Provider></SeedanceDraftContext.Provider></MultiangleProvider></AudioActionsContext.Provider>
 }
 
 interface EditorProps {
@@ -798,6 +841,7 @@ interface EditorProps {
   generate: (node: CanvasNode) => Promise<void>; uploading: boolean; submitting: boolean
   askImport: (kind: MediaKind, target?: string) => void
   taskAction: (task: TaskSummary, action: TaskAction) => Promise<void>; onOpen: (asset: Asset) => void
+  onAddAsset?: (asset: Asset) => void
 }
 export function FloatingEditor(props: EditorProps) {
   const viewport = useViewport()
@@ -835,6 +879,7 @@ const FloatingEditorContent = memo(function FloatingEditorContent(props: Omit<Ed
   const candidates = useMemo(() => inputCaps ? promptCandidates(graph, node.id, assets, tasks, inputCaps) : [], [graph, node.id, assets, tasks, model, node.params])
   const task = latestTask(node.id, tasks)
   if (node.kind === 'tts-generation') return <TtsEditor node={node} task={task} submitting={submitting} configured={props.ttsConfigured} configurationError={props.ttsConfigurationError}
+      api={api} workspace={workspace} onResult={(assetId) => props.onResult(node.id, assetId)} onOpen={onOpen} onAddAsset={props.onAddAsset}
       references={references} assets={assets} disconnect={(id) => edit((current) => ({ ...current, edges: current.edges.filter((edge) => edge.id !== id) }))}
       patchNode={patchNode} generate={generate} onError={report} />
   let reason = ''

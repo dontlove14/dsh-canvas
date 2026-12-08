@@ -20,11 +20,11 @@ type ChildRuntime = { compaction: 'isolated-basic'; reasoning: 'root-current'; c
 /** ADR-0104/0122: only main controls goal stages; recording evidence never extends child or canvas permissions. */
 export const AGENT_CAPABILITIES: Record<AgentRole, { disabled?: boolean; skills: string[]; required: string[]; tools: string[]; childRuntime?: ChildRuntime; sceneArtifacts?: readonly ('plan' | 'coverage')[]; propArtifacts?: readonly ['plan'] }> = {
   main: {
-    skills: [C1, C2, C3, C4, ...IMAGE_PROMPT_SKILLS, ...VIDEO_PROMPT_SKILLS, 'canvas-production-orchestration', 'canvas-plan-review-and-handoff', 'canvas-execution-manifest-planning', 'canvas-voice-choice-and-audition', 'canvas-task-failure-diagnosis', 'canvas-stage-user-review'],
+    skills: [C1, C2, C3, C4, ...IMAGE_PROMPT_SKILLS, ...VIDEO_PROMPT_SKILLS, 'canvas-production-orchestration', 'canvas-plan-review-and-handoff', 'canvas-execution-manifest-planning', 'canvas-voice-choice-and-audition', 'canvas-task-failure-diagnosis', 'canvas-stage-user-review', 'canvas-tts-specification', 'canvas-seed-audio-prompt'],
     required: ['canvas-stage-user-review'],
     tools: [...sharedTools, 'canvas_catalog', 'canvas_media_catalog', 'canvas_open', 'canvas_update', 'canvas_read_reference', 'canvas_select_model', 'canvas_review_plan', 'canvas_specialist',
       'canvas_execute', 'canvas_execute_parallel', 'creative_artifact_decide', 'canvas_handoff_generation', 'canvas_show_audio',
-      'canvas_confirm_video_mute', 'canvas_draft', 'canvas_document', 'canvas_export_media', 'creative_source_import', 'ask_user_question', 'canvas_task_diagnose', 'creative_stage_reply', 'canvas_stage'],
+      'canvas_confirm_video_mute', 'canvas_confirm_audio', 'canvas_draft', 'canvas_document', 'canvas_export_media', 'creative_source_import', 'ask_user_question', 'canvas_task_diagnose', 'creative_stage_reply', 'canvas_stage'],
   },
   story: { childRuntime: professionalRuntime, skills: [C1, C2, C4, 'canvas-narrative-structure', 'canvas-long-source-adaptation', 'canvas-script-writing'],
     required: ['canvas-narrative-structure', C4], tools: [...specialistTools, 'structured_output'] },
@@ -34,11 +34,11 @@ export const AGENT_CAPABILITIES: Record<AgentRole, { disabled?: boolean; skills:
     required: ['canvas-visual-asset-design', C4], tools: [...specialistTools, 'structured_output'] },
   shots: { childRuntime: professionalRuntime, skills: [C1, C2, C3, C4, ...VIDEO_PROMPT_SKILLS, 'canvas-director-intent', 'canvas-shot-sequence-design', 'canvas-shot-composition', 'canvas-video-shot-prompt'],
     required: ['canvas-shot-composition', C4], tools: [...specialistTools, 'structured_output'] },
-  audio: { childRuntime: professionalRuntime, skills: [C1, C2, C4, 'canvas-shot-sound-design', 'canvas-dialogue-and-narration', 'canvas-tts-specification'],
+  audio: { childRuntime: professionalRuntime, skills: [C1, C2, C4, 'canvas-shot-sound-design', 'canvas-dialogue-and-narration', 'canvas-tts-specification', 'canvas-seed-audio-prompt'],
     required: ['canvas-shot-sound-design', C4], tools: [...specialistTools, 'structured_output'] },
   voice: { disabled: true, childRuntime: professionalRuntime, skills: [C1, C4, 'canvas-fish-voice-discovery', 'canvas-fish-voice-evidence'],
     required: [], tools: [] },
-  review: { childRuntime: professionalRuntime, skills: [C1, C2, C4, ...IMAGE_PROMPT_SKILLS, ...VIDEO_PROMPT_SKILLS, 'canvas-production-review', 'canvas-reference-continuity-review', 'canvas-sound-and-delivery-review'],
+  review: { childRuntime: professionalRuntime, skills: [C1, C2, C4, ...IMAGE_PROMPT_SKILLS, ...VIDEO_PROMPT_SKILLS, 'canvas-production-review', 'canvas-reference-continuity-review', 'canvas-sound-and-delivery-review', 'canvas-seed-audio-prompt'],
     sceneArtifacts: ['coverage'],
     required: ['canvas-production-review', C4], tools: [...specialistTools, 'structured_output'] },
   executor: { skills: [C4, 'canvas-execution-procedure', 'canvas-execution-receipts'],

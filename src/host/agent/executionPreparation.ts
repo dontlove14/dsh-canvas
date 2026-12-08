@@ -28,6 +28,10 @@ export function prepareExecutionNode(coordinator: CanvasAgentCoordinator, root: 
   state: State, command: Extract<ExecutionCommand, { tool: 'canvas_create_node' | 'canvas_update_node' }>,
   edgeId: (index: number) => string, position = { x: 0, y: 0 }, checkGeneration = false) {
   return prepareCanvasNode(state, command, coordinator.canvas.store.listModels(), edgeId, position, {
+    audio: (node) => {
+      if (isTtsParams(node.params) && node.params.service === 'seed-audio')
+        coordinator.generationModels.requireAudio(root, coordinator.canvas.store.seedAudio.service().model.id)
+    },
     model: (kind, id) => { coordinator.generationModels.pin(root, kind); return coordinator.generationModels.require(root, kind, id ?? null) },
     image: (node, model, references) => coordinator.generationModels.imageNode(root, control.canvasId, node, model, command.input.imagePurpose, references),
     sound: (node, model) => coordinator.videoSound.node(root, control, node, model, true),

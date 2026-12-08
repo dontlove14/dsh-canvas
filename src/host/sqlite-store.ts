@@ -6,6 +6,7 @@ import { Readable } from 'node:stream'
 import lockfile from 'proper-lockfile'
 import { z } from 'zod'
 import { CanvasError, type TaskPrivate } from './store'
+import { SeedAudioStore } from './seedAudioStore'
 import { Database, sql, hash, type Statement, type SqlValue } from './persistence/database'
 import { LocalVault, atomicJson, type CredentialVault } from './credentials'
 import { pathKey, receive, safeName, extension } from './media/files'
@@ -61,6 +62,7 @@ export class SqliteStore {
   private closed = false
   private compromised = false
   readonly objects: ObjectStorage
+  readonly seedAudio = new SeedAudioStore(this)
   private rootDir: string
   get root(): string { return this.rootDir }
   constructor(root: string, vault?: CredentialVault, factory?: StorageFactory) {
@@ -108,6 +110,7 @@ export class SqliteStore {
       }
       const tts = await this.readJson('tts-settings.json', null)
       if (tts) { this.ttsConfig = TtsConfigSchema.parse(tts); this.ttsKey = await this.vault.read(this.ttsConfig.credentialRef) }
+      await this.seedAudio.init()
       await atomicJson(join(this.root, 'model-bindings.json'), this.bindings)
       await this.load()
       await this.db.batch([sql('UPDATE task_details SET lease_owner=NULL,lease_until=NULL')])
@@ -206,6 +209,7 @@ export class SqliteStore {
         if (!model || !builtinDefinition(model)) throw new CanvasError('模型配置不存在', 404, 'MODEL_NOT_FOUND')
         value = this.keys[model.id]
       } else if (input.scope === 'tts') value = this.ttsKey
+      else if (input.scope === 'seed-audio') value = this.seedAudio.secret()
       else if (input.scope === 'storage') {
         const record = await this.storageRecord(input.id)
         try {
@@ -218,7 +222,7 @@ export class SqliteStore {
     })
   }
   /** Called inside the same serial section that accepts the immutable task. */
-  ttsService(): { model: TtsTaskSnapshot['model']; credentialRef: string } {
+  ttsService(): { model: import('../shared/contracts').FishTtsTaskSnapshot['model']; credentialRef: string } {
     if (!this.ttsConfig || !this.ttsKey) throw new CanvasError('请先在设置中配置 FishTTS 服务的 API Key', 400, 'TTS_NOT_CONFIGURED')
     const { id, endpoint, credentialRef } = this.ttsConfig
     return { model: { id, kind: 'audio', name: 'FishTTS', model_id: 'fish-tts', protocol: 'fish-tts', api_base: endpoint }, credentialRef }
@@ -430,7 +434,11 @@ export class SqliteStore {
     const row = await this.db.get('SELECT * FROM task_details WHERE task_id=?', [id])
     const mock = row && isMockModel(JSON.parse(row.snapshot_json).model)
     if (!row || (!row.credential_ref && !mock)) throw new CanvasError('任务凭据不可用', 409, 'TASK_CREDENTIALS_MISSING')
-    return { key: mock ? '' : await this.vault.read(row.credential_ref), issued: !!row.submit_issued, ...(row.outputs_json ? { outputs: JSON.parse(row.outputs_json) } : {}) }
+    const seedOutputs = row && JSON.parse(row.snapshot_json).model.protocol === 'seed-audio'
+      && !row.outputs_json && !['succeeded', 'failed', 'abandoned'].includes((await this.db.get('SELECT status FROM task_catalog WHERE id=?', [id]))?.status)
+      ? (await this.seedAudio.receipt(id)).outputs : undefined
+    return { key: mock ? '' : await this.vault.read(row.credential_ref), issued: !!row.submit_issued,
+      ...(row.outputs_json ? { outputs: JSON.parse(row.outputs_json) } : seedOutputs ? { outputs: seedOutputs } : {}) }
   }
   async writeTaskPrivate(id: string, data: TaskPrivate): Promise<void> {
     const row = await this.db.get('SELECT credential_ref,snapshot_json FROM task_details WHERE task_id=?', [id])
@@ -487,6 +495,9 @@ export class SqliteStore {
     const locator = JSON.parse(row.locator_json)
     await this.objects.verify(locator)
     return (await this.objects.sign(locator, { method: 'GET', ttl: 86400 }, true)).url
+  }
+  seedAudioReferences(taskId: string, snapshot: import('../shared/contracts').SeedAudioTaskSnapshot, duration?: number): Promise<string | undefined> {
+    return this.seedAudio.taskReferences(taskId, snapshot, duration)
   }
   async inspectReference(taskId: string, assetId: string, signal: AbortSignal, protocol = 'seedance-video'): Promise<Asset> {
     const row = await this.db.get('SELECT canvas_id,locator_json FROM task_references WHERE task_id=? AND asset_id=?', [taskId, assetId])
@@ -701,7 +712,7 @@ export class SqliteStore {
   }
   async searchTasks(input: Partial<TaskSearchQuery>): Promise<TaskPage> {
     const query = TaskSearchQuerySchema.parse(input)
-    const type = "CASE WHEN t.kind='import' THEN 'import' WHEN json_extract(d.snapshot_json,'$.model.protocol')='fish-tts' THEN 'tts' WHEN json_extract(d.snapshot_json,'$.model.kind')='video' THEN 'video' ELSE 'image' END"
+    const type = "CASE WHEN t.kind='import' THEN 'import' WHEN json_extract(d.snapshot_json,'$.model.kind')='audio' THEN 'tts' WHEN json_extract(d.snapshot_json,'$.model.kind')='video' THEN 'video' ELSE 'image' END"
     const maximum = '(SELECT COALESCE(MAX(q.queue_seq),0) FROM task_catalog q JOIN canvases a ON a.id=q.canvas_id WHERE a.owner_id=? AND a.deleted_at IS NULL)'
     const where = ['c.owner_id=?', 'c.deleted_at IS NULL', `t.queue_seq<=COALESCE(?,${maximum})`]
     const params: SqlValue[] = [this.owner, query.upperBound ?? null, this.owner]
@@ -793,7 +804,8 @@ export class SqliteStore {
     const cameraSourceAssetId = task.snapshot.model.kind === 'image' && source && (source.nodeId === task.nodeId
       || state?.graph.nodes.some((node) => node.id === task.nodeId && node.assetId === source.id)) ? source.id : undefined
     const imageOutputSize = task.resultIds.length ? cameraImageSize(task) : undefined
-    return { ...summary, ...(requestId ? { requestId } : {}), ...(seedanceDraft ? { seedanceDraft } : {}),
+    return { ...summary, ...(task.snapshot.model.kind === 'audio' ? { audioService: task.snapshot.model.protocol === 'seed-audio' ? 'seed-audio' as const : 'fish' as const } : {}),
+      ...(requestId ? { requestId } : {}), ...(seedanceDraft ? { seedanceDraft } : {}),
       ...(cameraSourceAssetId ? { cameraSourceAssetId } : {}), ...(imageOutputSize ? { imageOutputSize } : {}) }
   }
   async recordTaskFailure(id: string, message: string, keys: string[], programError = false): Promise<void> {

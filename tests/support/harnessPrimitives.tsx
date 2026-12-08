@@ -12,6 +12,9 @@ const Button = forwardRef<HTMLButtonElement, Parameters<typeof Primitives.Button
 const Input = forwardRef<HTMLInputElement, Parameters<typeof Primitives.Input>[0]>(
   function Input(props, ref) { return <span><input {...props} ref={ref} /></span> },
 )
+function Checkbox({ checked, disabled, onChange, label }: Parameters<typeof Primitives.Checkbox>[0]) {
+  return <label><input type="checkbox" checked={checked} disabled={disabled} onChange={(event) => onChange(event.target.checked)} />{label}</label>
+}
 function Menu({ open, anchor, items, onSelect, listClassName }: Parameters<typeof Primitives.Menu>[0]) {
   return <span>{anchor}{open && createPortal(<div role="menu" className={listClassName}>
     {items?.map((item) => 'label' in item ? <button key={item.id} role="menuitem" disabled={item.disabled} onClick={() => onSelect?.(item.id)}>{item.icon}{item.label}</button>
@@ -30,4 +33,4 @@ function Modal({ title, closeLabel, onClose, children, className }: Parameters<t
     <h2>{title}</h2><button aria-label={closeLabel} onClick={onClose}>×</button>{children}
   </div>, document.body)
 }
-export const harnessPrimitives = { Button, Input, Menu, Modal } as Parameters<typeof HarnessUiProvider>[0]['components']
+export const harnessPrimitives = { Button, Input, Checkbox, Menu, Modal } as Parameters<typeof HarnessUiProvider>[0]['components']

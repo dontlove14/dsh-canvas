@@ -20,7 +20,7 @@ canvas_import_media按原items{源canvasId,assetId,sha256}、purpose和position�
 
 提交前宿主复验身份、精确输入、epoch和资源指纹。并行实例各自操作获授目标；共享资源排队，自己的结束不影响别人。光标是实际操作观察，不额外点击或回放。
 
-图片/视频只能准备节点，交主级让用户点击生成。canvas_generate仅用于清单中明确授权的FishTTS；allowTts不能被自己改true。新视频原生声音默认开启，false必须已被主级宿主绑定用户无声依据。
+图片/视频只能准备节点，交主级让用户点击生成。canvas_generate仅用于清单中明确授权的音频任务；allowTts不能被自己改true。Doubao另核主级原生确认卡的精确用途/声音/输入/输出及每节点一次收费请求；旧Fish授权不扩到分轨/翻配，不注册音色或自动再分轨。新视频原生声音默认开启，false必须已被主级宿主绑定用户无声依据。
 
 交付实际工具回执、已完成项和阻塞；用structured_output状态说明结束，不能用结构化“completed”代替真实回执。例：操作1已提交、操作2失败，只报告部分完成，不重新建操作1。
 

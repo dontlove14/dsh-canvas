@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { TaskSnapshotSchema, TtsTaskSnapshotSchema, isTtsSnapshot, type AnyTaskSnapshot, type CanvasNode } from '../shared/contracts'
+import { TaskSnapshotSchema, TtsTaskSnapshotSchema, isTtsSnapshot, isSeedAudioSnapshot, type AnyTaskSnapshot, type CanvasNode } from '../shared/contracts'
 import type { TaskSummary } from '../shared/v2'
 import type { CanvasApi } from './api'
 import { submissionIdentity } from './generationHistory'
@@ -44,7 +44,7 @@ export function useHistoryInspection({ api, workspace, active, node, expanded, t
       if (!live) return
       const task = detail.task
       if (!task || task.id !== target.id || task.nodeId !== target.nodeId || task.workspaceId !== workspace) throw new Error('任务记录归属不一致')
-      const snapshot = task.snapshot.model.protocol === 'fish-tts' ? TtsTaskSnapshotSchema.parse(task.snapshot) : TaskSnapshotSchema.parse(task.snapshot)
+      const snapshot = isTtsSnapshot(task.snapshot) ? TtsTaskSnapshotSchema.parse(task.snapshot) : TaskSnapshotSchema.parse(task.snapshot)
       if (snapshot.model.kind !== (node?.kind === 'tts-generation' ? 'audio' : node?.kind === 'video-generation' ? 'video' : 'image')) throw new Error('任务记录类型不一致')
       cache.current.set(key, snapshot); setRead({ key, snapshot })
     }).catch(() => { if (live) setRead({ key, error: '生成记录读取失败，请收起后重新打开重试' }) })
@@ -60,7 +60,7 @@ export function useHistoryInspection({ api, workspace, active, node, expanded, t
       initialized.current.add(node.id); setRestore(undefined); return
     }
     // Provider prompts contain numbered references. Restore UUID tokens, never edges.
-    const prompt = isTtsSnapshot(snapshot) ? snapshot.prompt : snapshot.prompt.replace(/\[参考(图|视频|音频)(\d+)\]/g, (marker, _kind, number) =>
+    const prompt = isSeedAudioSnapshot(snapshot) ? snapshot.originalPrompt : isTtsSnapshot(snapshot) ? snapshot.prompt : snapshot.prompt.replace(/\[参考(图|视频|音频)(\d+)\]/g, (marker, _kind, number) =>
       snapshot.referenceIds[Number(number) - 1] ? assetToken(snapshot.referenceIds[Number(number) - 1]) : marker)
     const fields = { prompt, modelId: isTtsSnapshot(snapshot) ? null : snapshot.model.id, params: snapshot.params }
     if (node.prompt !== prompt || node.modelId !== fields.modelId || JSON.stringify(node.params) !== JSON.stringify(fields.params)) patchNode(node.id, fields)

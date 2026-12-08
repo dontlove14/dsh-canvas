@@ -47,6 +47,7 @@ import { STAGE_TOOLS, StageControlSchema, type StageGoal, type StageItem } from 
 import { ImagePurposesSchema, imageRequirements } from '../../shared/imageAssets'
 import { prepareExecutionNode, executionNodeIds } from './executionPreparation'
 import { commitCanvasNode, nodeMutation } from '../canvasApi/kernel'
+import { audioSubmissionIdentity } from './audioAuthorization'
 
 declare module '@deepseek-ai/dsh-llm' {
   interface MessageSourceMap { 'canvas-agent': { kind: 'canvas-agent' } }
@@ -577,15 +578,48 @@ export function apply(ctx: Context, input: { role?: AgentMember['role'] } = {}) 
       coordinator.videoSound.confirm(exec.agent, c, targets)
       return { approved: true, targets, canvasId: c.canvasId, epoch: c.epoch, source: 'native-answer' }
     })
-    tool('canvas_show_audio', '将当前画布的实际音频成果或已提交 FishTTS 任务展示为对话内播放器；只读，不生成、不下载官网样例、不自动播放。未完成任务的卡片只跟踪原任务。', z.object({
+    tool('canvas_show_audio', '将当前画布的实际音频成果或已提交音频任务展示为对话内播放器；只读，不生成、不下载官网样例、不自动播放。未完成任务的卡片只跟踪原任务。', z.object({
       taskId: IdSchema.optional(), assetId: IdSchema.optional(), title: z.string().min(1).max(160), ...StepNote,
     }).strict().refine((value) => !!value.taskId || !!value.assetId, '需要实际任务或音频素材ID'), async (args, exec) => {
       const c = read(exec.agent)
       service.chatAudioResult(c.canvasId, args)
       return { audio: ChatAudioHandleSchema.parse({ ...args, canvasId: c.canvasId }), submitted: false, autoplay: false }
     })
+    tool('canvas_confirm_audio', '用原生确认卡绑定 Doubao 已准备节点的用途、精确输入、音轨和附属输出，每节点一次收费任务；不写图、不提交、不注册音色。旧 allowTts 不授予分轨或翻配。', z.object({
+      nodeIds: z.array(IdSchema).min(1).max(100),
+    }).strict(), async ({ nodeIds }, exec) => {
+      const c = read(exec.agent), model = coordinator.generationModels.requireAudio(exec.agent, service.store.seedAudio.service().model.id)
+      const inspect = () => {
+        exec.signal.throwIfAborted(); coordinator.assert(exec.agent, c)
+        coordinator.generationModels.requireAudio(exec.agent, model.id)
+        const state = service.store.state(c.canvasId)
+        return [...new Set(nodeIds)].map((id) => {
+          const node = state.graph.nodes.find((n) => n.id === id)
+          if (!node) throw new CanvasError('请先准备真实音频节点再确认生成范围', 404)
+          return audioSubmissionIdentity(node, state.graph, state.assets, model)
+        })
+      }
+      const targets = inspect(), token = coordinator.audioAuthorization.begin(exec.agent, targets)
+      const state = service.store.state(c.canvasId)
+      for (const target of targets) {
+        const node = state.graph.nodes.find((n) => n.id === target.nodeId)!
+        await service.prepareSeedAudio(c.canvasId, node, state.graph, state.assets, exec.signal)
+      }
+      inspect()
+      const id = 'canvas-audio-generation', label = '允许上述音频任务'
+      const result = await ctx.userQuestions.ask({ agent: exec.agent, signal: exec.signal, wait: { callId: exec.callId },
+        questions: [{ id, header: '音频生成', question: `使用 ${model.name}，每节点提交一次收费任务：${targets.map((t) =>
+          `${t.title}（${t.purposeName}，${t.voiceDescriptions.length ? t.voiceDescriptions.join('、') + '，' : ''}${t.inputAssetIds.length}份素材，最多${t.maxTracks}条WAV音轨，不输出字幕${t.outputs.video ? '，配音视频' : ''}）`).join('；')}`,
+          multiSelect: false, options: [{ label, description: '仅授权当前这些节点的真实输入和输出范围' }, { label: '暂不生成', description: '保留已准备节点' }] }] })
+      const current = inspect()
+      if (hash(targets) !== hash(current)) throw new CanvasError('音频输入或参数在确认期间已变化', 409, 'AGENT_AUDIO_AUTHORIZATION_STALE')
+      const answer = result.answers.find((a) => a.id === id)
+      if (result.answers.length !== 1 || answer?.custom?.trim() || answer?.selected.length !== 1 || answer.selected[0] !== label) return { approved: false }
+      coordinator.audioAuthorization.confirm(exec.agent, c, current, token)
+      return { approved: true, canvasId: c.canvasId, epoch: c.epoch, targets: current, count: current.length }
+    })
     tool('canvas_select_model', '通过原生单选卡片确认当前已配置模型与供应商。资产图填写 imagePurposes：character-multiview/prop-multiview 默认16:9，scene-panorama必须21:9，scene-detail/other按用途；混合批次列全用途，只提供满足全部比例的模型。有效选择可复用，更换用change=true；不提交生成。', z.object({
-      kind: z.enum(['image', 'video']), change: z.boolean().default(false), imagePurposes: ImagePurposesSchema.optional(), ...StepNote,
+      kind: z.enum(['image', 'video', 'audio']), change: z.boolean().default(false), imagePurposes: ImagePurposesSchema.optional(), ...StepNote,
     }).strict(), async ({ kind, change, imagePurposes = [] }, exec) => {
       const control = coordinator.session(exec.agent.id).canvas
       admission(exec)
@@ -594,6 +628,20 @@ export function apply(ctx: Context, input: { role?: AgentMember['role'] } = {}) 
       const current = !change && coordinator.generationModels.reuse(exec.agent, kind, imagePurposes)
       if (current) return { approved: true, selection: current, reused: true, imageRequirements: requirements }
       const token = coordinator.generationModels.begin(exec.agent, kind)
+      if (kind === 'audio') {
+        const models = coordinator.generationModels.audioModels(), id = 'canvas-model-audio'
+        if (!models.length) return { approved: false, needsConfiguration: true, hint: '请先配置音频服务，再选择已配置模型' }
+        const options = models.map((m) => ({ label: `${m.name} · ${m.providerName}`, description: m.purposes.map((p) => p.label).join('、') }))
+        const result = await ctx.userQuestions.ask({ agent: exec.agent, signal: exec.signal, wait: { callId: exec.callId },
+          questions: [{ id, header: '音频模型', question: '本次音频任务使用哪个模型和供应商？', multiSelect: false, options }] })
+        admission(exec)
+        if (control) coordinator.assert(exec.agent, control)
+        else if (coordinator.session(exec.agent.id).canvas) throw new CanvasError('选择期间画布已变化', 409, 'AGENT_MODEL_SELECTION_STALE')
+        const answer = result.answers.find((a) => a.id === id)
+        const index = answer?.selected.length === 1 ? options.findIndex((o) => o.label === answer.selected[0]) : -1
+        if (result.answers.length !== 1 || index < 0 || answer?.custom?.trim()) return { approved: false, answers: result.answers }
+        return { approved: true, selection: coordinator.generationModels.confirmAudio(exec.agent, token, models[index]), reused: false }
+      }
       const models = coordinator.generationModels.models(kind, imagePurposes)
       if (!models.length) return { approved: false, needsConfiguration: true, models: [],
         imageRequirements: requirements,
@@ -997,7 +1045,7 @@ export function apply(ctx: Context, input: { role?: AgentMember['role'] } = {}) 
     })
   }
   if (role === 'executor') {
-    tool('canvas_generate', '仅执行清单中明确授权的 FishTTS，图片和视频必须交给用户点击；不得重提未知任务。', EXECUTION_SCHEMAS.canvas_generate, (args, exec) => write(exec, args, async (c) => {
+    tool('canvas_generate', '仅执行清单中明确授权的音频任务；Doubao 另核原生用途、输入及每节点一次授权。图片和视频必须交给用户点击；不得重提未知任务。', EXECUTION_SCHEMAS.canvas_generate, (args, exec) => write(exec, args, async (c) => {
       // Isolate generated request identities from manual requests and other canvases.
       const hex = hash({ namespace: 'canvas-agent-generation', canvasId: c.canvasId, operationId: args.operationId }).slice(0, 32)
       const requestId = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20)}`
@@ -1006,7 +1054,7 @@ export function apply(ctx: Context, input: { role?: AgentMember['role'] } = {}) 
       const replay = await service.store.db.get('SELECT task_id,request_hash FROM task_details WHERE request_id=?', [requestId])
       if (replay) {
         const task = service.store.state(c.canvasId).tasks.find((task) => task.id === replay.task_id)
-        const tts = task?.snapshot.model.protocol === 'fish-tts'
+        const tts = task?.snapshot.model.kind === 'audio'
         if (!task || replay.request_hash !== hash({ canvas: c.canvasId, nodeId: args.nodeId, revision: args.revision, ...(tts ? { tts: true } : {}) }))
           throw new CanvasError('请求 ID 已用于其他内容', 409, 'REQUEST_REUSED')
         return { taskId: task.id, status: task.status }
@@ -1017,6 +1065,13 @@ export function apply(ctx: Context, input: { role?: AgentMember['role'] } = {}) 
         throw new CanvasError('图片和视频请调用 canvas_handoff_generation，提醒用户检查参数并亲自点击生成；Agent 不提交任务', 409, 'AGENT_MANUAL_GENERATION_REQUIRED')
       const checkModel = () => {
         if (node.kind !== 'tts-generation') coordinator.generationModels.require(rootAgent(exec), node.kind === 'video-generation' ? 'video' : 'image', node.modelId)
+        if (isTtsParams(node.params) && node.params.service === 'seed-audio') {
+          const model = coordinator.generationModels.requireAudio(rootAgent(exec), service.store.seedAudio.service().model.id)
+          const state = service.store.state(c.canvasId)
+          const current = state.graph.nodes.find((n) => n.id === node.id)
+          if (!current) throw new CanvasError('音频节点已变化', 409, 'AGENT_AUDIO_AUTHORIZATION_STALE')
+          coordinator.audioAuthorization.require(rootAgent(exec), c, audioSubmissionIdentity(current, state.graph, state.assets, model), args.operationId)
+        }
       }
       checkModel()
       coordinator.ledger.pinSubmission(requestId, c); await coordinator.ledger.persist()

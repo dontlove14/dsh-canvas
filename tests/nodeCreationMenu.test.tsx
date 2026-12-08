@@ -117,7 +117,7 @@ it('opens from real right mouse down/up, creates at transformed click and saves 
   await f.right()
   expect(menu()?.classList.contains('dc-canvas-text-scope')).toBe(true)
   expect(menu()?.textContent).toContain('添加节点'); expect(menu()?.querySelectorAll('[role="menuitem"]')).toHaveLength(4)
-  await f.clickItem(item('语音生成'))
+  await f.clickItem(item('音频生成'))
   const node = f.flow().getNodes().find((node) => node.id !== f.source.id)!
   expect(node.position).toEqual({ x: 300, y: 175 }); expect(node.selected).toBe(true)
   expect(f.flow().getEdges()).toHaveLength(0)
@@ -189,7 +189,7 @@ it('keeps the bottom dock registry and normal native wiring to an existing node'
   const f = await fixture()
   await act(async () => f.host.querySelector<HTMLButtonElement>('[aria-label="添加节点"]')!.click())
   const dockMenu = document.querySelector<HTMLElement>('[role="menu"]')!
-  expect([...dockMenu.querySelectorAll('button')].map((button) => button.textContent)).toEqual(['图片生成', '视频生成', '语音生成'])
+  expect([...dockMenu.querySelectorAll('button')].map((button) => button.textContent)).toEqual(['图片生成', '视频生成', '音频生成'])
   await act(async () => [...dockMenu.querySelectorAll<HTMLButtonElement>('button')][0].click())
   const target = f.flow().getNodes().find((node) => node.id !== f.source.id)!
   const sourceHandle = f.host.querySelector<HTMLElement>(`.react-flow__node[data-id="${f.source.id}"] .source`)!
@@ -213,7 +213,7 @@ it('leaves no empty menu or temporary wire when no creation type accepts the out
   expect(f.flow().getNodes()).toHaveLength(1); expect(f.flow().getEdges()).toHaveLength(0)
   expect(f.save).not.toHaveBeenCalled(); expect(f.generate).not.toHaveBeenCalled()
   await f.right()
-  expect([...menu()!.querySelectorAll('button')].map((button) => button.textContent)).toEqual(['图片生成', '视频生成', '语音生成', expect.stringContaining('粘贴')])
+  expect([...menu()!.querySelectorAll('button')].map((button) => button.textContent)).toEqual(['图片生成', '视频生成', '音频生成', expect.stringContaining('粘贴')])
 })
 
 async function addTarget(f: Awaited<ReturnType<typeof fixture>>) {

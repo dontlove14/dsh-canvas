@@ -11,6 +11,8 @@ import type { NodeCreationEnvironment } from './nodeCreation'
 import type { NodeMenuTarget } from './useCanvasNodeClipboard'
 import { selectionDownloads } from './selectionOutputs'
 import { SeedanceDraftContext, SeedanceFinalizeIcon, useSeedanceDraftState } from './SeedanceDraftControls'
+import { AudioActionsContext } from './AudioActions'
+import { TtsIcon } from './TtsIcon'
 
 export function NodeContextMenu({ menu, graph, environment, bounds, copyIcon, copyShortcut, onCopy, onClose, onDownload, onOpen, onRotate, onExpand, onResult }: {
   menu: { screen: { x: number; y: number }; ids: string[]; target?: NodeMenuTarget }
@@ -20,6 +22,7 @@ export function NodeContextMenu({ menu, graph, environment, bounds, copyIcon, co
   onRotate: (nodeId: string, assetId: string) => void; onExpand: (nodeId: string) => void; onResult: (nodeId: string, assetId: string) => void
 }) {
   const review = useContext(ReviewContext), providers = useReviewProviders()
+  const audioActions = useContext(AudioActionsContext)
   const state = menu.target ? nodeMenuState(graph, environment, menu.target) : undefined
   const asset = state?.asset, jobs = useAssetReviews(asset?.id)
   const draft = useContext(SeedanceDraftContext)
@@ -30,6 +33,9 @@ export function NodeContextMenu({ menu, graph, environment, bounds, copyIcon, co
   if (!menu.target) add({ id: 'download-selection', label: '下载所选素材', icon: <ActionIcon action="download" />,
     disabled: !selectionDownloads(graph, menu.ids, environment).length, onSelect: () => onDownload() })
   if (asset && state) {
+    if (audioActions && asset.kind !== 'image') for (const purpose of asset.kind === 'audio' ? ['separate'] as const : ['video-sound', 'dub'] as const)
+      add({ id: `audio-${purpose}`, label: purpose === 'separate' ? '音频分轨' : purpose === 'dub' ? '视频翻配' : '视频配声', icon: <TtsIcon size={18} />,
+        disabled: audioActions.disabled, onSelect: () => audioActions.open(state.node.id, asset, purpose) })
     if (draftState.info && !draftState.expired) add({ id: 'finalize', label: '生成成片', icon: <SeedanceFinalizeIcon />,
       disabled: draftState.disabled || !draft.open, onSelect: () => draft.open?.(draftTask!, asset) })
     add({ id: 'download', label: '下载原文件', icon: <ActionIcon action="download" />, onSelect: () => onDownload(asset) })

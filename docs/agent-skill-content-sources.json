@@ -1,5 +1,18 @@
 {
   "schemaVersion": 1,
+  "seedAudioUpdate": {
+    "version": "0.2.188",
+    "date": "2026-12-08",
+    "roles": ["main", "audio", "review", "executor"],
+    "skill": "canvas-seed-audio-prompt",
+    "sources": [
+      "https://console.volcengine.com/ark/region:cn-beijing/docs/generate-audio-api",
+      "https://ark.volcengine.com/region:cn-beijing/docs/seed-audio-1-5",
+      "https://ark.volcengine.com/region:cn-beijing/docs/seed-audio-1-5-prompt-guide"
+    ],
+    "authority": "Native audio model choice and per-node exact audio approval; specialist specs only, no registration tools, paused voice role and external limited drafts retained",
+    "verification": "Packaged bodies and resources hashed by agent-skills.mjs; original official docs read, no live paid audio or audition claim; 188 user correction fixes new WAV output and disables generated/source subtitle outputs while retaining real SRT input and historical recovery"
+  },
   "fishTtsAudioOnlyUpdate": {
     "version": "0.2.171",
     "date": "2026-11-19",

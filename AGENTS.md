@@ -1,5 +1,11 @@
 # 开发交付规则
 
+- Doubao新任务按[ADR-0131](docs/adr/0131-model-bound-audio-generation-and-post-production.md)固定WAV且不输出生成/原文字幕，编辑器/收费卡/新快照同源投影，旧节点/快照/字幕恢复不迁移；真实目标SRT仍为翻配输入，Fish保持原协议。角色区仅保留目录选择，不增ID输入/目录说明；原生参数子菜单层级高于原弹层且仅作用所属菜单。
+
+- Doubao音色列表按[ADR-0131](docs/adr/0131-model-bound-audio-generation-and-post-production.md)：设置维护官方606名称记录/601个voice_type及目录版本，原别名保留；独立voice-catalog.json按revision CAS保存，缺文件才用内置列表，升级不覆盖用户增删改。Seed Audio选官方TTS2.0范围及手动新增该组，旧节点/快照保持原speakerId，修改目录不换声音、不注册/试听/生成、不扩Agent权限或改图/DDL。
+
+- 音频按[ADR-0131](docs/adr/0131-model-bound-audio-generation-and-post-production.md)：原tts-generation选Fish/Doubao，独立节点仅单人/剧情/分轨，视频配声/翻配从视频卡进入并保留原用途。下方卡片只露模型/独立用途/文字，角色/参考/输出等复用生图视频参数弹层按用途显示，Fish真实原文及新台词保留；真实角色/参考/SRT、多音轨/视频/字幕回执独立sidecar。素材卡外图标入口与右键，提交才同次新节点/真实边、取消不留。Doubao同步20分钟、临时URL立即保存、unknown不轮询/重POST，注册仅用户显式真实音频且绑定账户/hash。主级先选audio模型，专业modelKinds/族Skill绑定；canvas_confirm_audio原生卡核用途/声音/输入/输出与每节点一次收费，旧allowTts不扩权，派发/提交复验及接管失效。音频端口仅真实音轨，视频先显式放画布；Fish单音频/真实原文、voice暂停、视频有声默认及客户有限草稿保持，不改图/DDL/历史身份。
+
 - 多角度相机按[ADR-0130](docs/adr/0130-multiangle-camera-and-same-node-image-editing.md)：图片卡外原顶部图标入口、下方机位面板，真实sourceAssetId及当前模型族prompt，原图预览正放、不重建隐藏图，面板不展示提示词。生成图沿实际原任务尺寸，换模型须匹配原宽高比和分辨率档位，仅无生成记录的上传图可选尺寸。用户显式提交沿原owner generate/修订/回执/Worker，同节点独立task/asset，上传原图保留，引用/下载/端口核真实结果；无新节点/图字段/DDL/历史迁移/Agent工具或付费权限，丢失回执不重POST。
 
 - 客户画布打开与授权按[ADR-0129](docs/adr/0129-opened-canvas-read-and-native-edit-cards.md)：真实owner界面报告当前会话已载入画布只读，绑定实例/挂载/选择ID/顺序并5秒失联失效；GET候选/模型参数不授读权，关闭/切换/撤销/卸载与迟到响应守卫保持。明确撤销后同选择心跳不恢复；显式批准独立保持。#无画布/空图/失权/失败用无插入稳定提示，同预设通知不重探。编辑缺权由canvas_api_access原生卡片、真实允许答案批准，批准后新inspect，不要求顶部按钮、不增工具/付费生成/图/DDL/历史。

@@ -31,13 +31,13 @@
 
 Seedance 2.5可在节点参数里选择成片或480p样片，默认成片。样片显示剩余有效期，满意后可从该样片生成成片，成片单独计费。
 
-语音生成使用 FishTTS，连接一份参考音频、填写音频原文和本次要朗读的新文字，生成后可以直接试听、下载。
+「音频生成」可选FishTTS或Doubao Seed Audio 1.5。Fish连接一份参考音频并填写真实原文与新朗读文字；Doubao节点可选单人配音、多人剧情和分轨，视频配声/翻配从视频卡「声音」进入。模型、用途与文字在下方卡片，其他内容点击「参数设置」按用途显示。生成后逐音轨试听、下载；用法见[音频接入说明](docs/providers.md#doubao-seed-audio-15)。
 
 | 类型 | 当前支持的主要系列 |
 | --- | --- |
 | 图片 | GPT Image、Nano Banana、Seedream |
 | 视频 | Seedance、Wan、MiniMax H3、Kling 4.0 |
-| 语音 | FishTTS |
+| 音频 | FishTTS、Doubao Seed Audio 1.5 |
 
 插件当前已支持 [Model Link](https://api.modellink.online)，也支持部分模型的官方渠道。具体型号、可用渠道和参数，以插件设置中的列表为准。
 
@@ -93,7 +93,7 @@ dsh plugin --profile web add "/完整路径/dsh-canvas-版本号.tgz"
 
 1. 在「对象存储」中填写阿里云 OSS 的 Bucket、地域和访问密钥，测试并保存。
 2. 在「模型设置」中选择模型与供应商，填写自己的 API Key；需要 Endpoint ID 的型号再填写对应 ID。
-3. 如果要生成语音，配置 FishTTS 的 API Key，并准备一份参考音频及其中实际说出的文字。
+3. 如需音频，在音频服务设置分别配置FishTTS的API Key或Doubao的方舟Key及可选EP。Fish准备一份真实参考音频与原文；Doubao在节点中选用途和声音来源，视频/音频卡外「声音」或分轨按钮可准备后期任务。
 
 素材会保存到你配置的对象存储。模型与存储服务的费用按对应平台的账户规则收取。
 

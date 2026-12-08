@@ -40,6 +40,7 @@ import { assetToken, resolvePrompt } from '../src/shared/promptMentions'
 import { taskDiagnosisRequest } from '../src/host/agent/taskDiagnosis'
 import { Readable } from 'node:stream'
 import { executionNodeIds } from '../src/host/agent/executionPreparation'
+import { defaultSeedAudioParams, SEED_AUDIO_BASE, SEED_AUDIO_MODEL } from '../src/shared/seedAudio'
 
 async function importSource(f: Awaited<ReturnType<typeof fixture>>, count = 1, kind: 'image' | 'video' | 'audio' = 'image') {
   const canvasId = randomUUID()
@@ -755,6 +756,79 @@ async function chooseGeneration(f: Awaited<ReturnType<typeof fixture>>, model: {
   try { expect(await f.call('canvas_select_model', { kind: model.kind, ...(model.kind === 'image' ? { imagePurposes: ['other'] } : {}), ...(change ? { change: true } : {}) })).toMatchObject({ isError: false, value: { approved: true, selection: { modelId: model.id } } }) }
   finally { dispose() }
 }
+describe('Seed Audio native selection and exact paid authorization', () => {
+  async function ready() {
+    const f = await fixture()
+    await f.service.store.seedAudio.saveSettings({ revision: 0, api_base: SEED_AUDIO_BASE, model_id: SEED_AUDIO_MODEL, api_key: 'audio-test-key' })
+    const answer = f.agent.ctx.on('user-questions/request', async (r) => ({ answers: [{
+      id: r.questions[0].id, selected: [r.questions[0].options[0].label],
+    }] }))
+    expect(await f.call('canvas_select_model', { kind: 'audio' })).toMatchObject({ isError: false, value: { approved: true, selection: { kind: 'audio' } } })
+    const nodeId = randomUUID()
+    expect(await f.call('canvas_create_node', { operationId: nodeId, revision: 0, kind: 'tts-generation', title: '旁白',
+      prompt: '你好', params: { ...defaultTtsParams(), service: 'seed-audio', seedAudio: defaultSeedAudioParams() } })).toMatchObject({ isError: false })
+    return { ...f, nodeId, answer }
+  }
+  it('uses only native model answers and exposes no credential or new tools to specialists', async () => {
+    const f = await ready()
+    expect(await f.call('canvas_select_model', { kind: 'audio' })).toMatchObject({ value: { reused: true } })
+    expect(JSON.stringify(f.coordinator.generationModels.catalog())).not.toContain('audio-test-key')
+    for (const role of ['audio', 'review', 'executor'] as const) {
+      const child = await f.child(role)
+      expect(f.registry.get('canvas_select_model', child)).toBeUndefined()
+      expect(f.registry.get('canvas_confirm_audio', child)).toBeUndefined()
+    }
+    f.answer()
+    f.agent.ctx.on('user-questions/request', async (r) => ({ answers: [{ id: r.questions[0].id, selected: [], custom: '已确认 Doubao' }] }))
+    expect(await f.call('canvas_select_model', { kind: 'audio', change: true })).toMatchObject({ value: { approved: false } })
+  })
+  it('rejects legacy allowTts, then submits only the exact approved node once and reuses its receipt', async () => {
+    const f = await ready(), generate = vi.spyOn(f.service, 'generate').mockResolvedValue({ id: randomUUID(), status: 'queued' } as any)
+    const command = { operationId: randomUUID(), nodeId: f.nodeId, revision: 1 }
+    expect(await f.call('canvas_generate', command)).toMatchObject({ isError: true })
+    expect(generate).not.toHaveBeenCalled()
+    expect(await f.call('canvas_confirm_audio', { nodeIds: [f.nodeId] })).toMatchObject({ isError: false,
+      value: { approved: true, count: 1, targets: [{ purpose: 'speech', maxTracks: 1, voiceDescriptions: ['旁白：自然清晰的声音'],
+        outputs: { audio: true, video: false, subtitles: [], sourceSubtitles: [] } }] } })
+    const accepted = await f.call('canvas_generate', command)
+    expect(accepted.isError).toBe(false)
+    expect(await f.call('canvas_generate', command)).toMatchObject({ value: accepted.value })
+    expect(await f.call('canvas_generate', { ...command, operationId: randomUUID() })).toMatchObject({ isError: true })
+    expect(generate).toHaveBeenCalledTimes(1)
+  })
+  it('confirms fixed WAV outputs instead of old subtitle selections without changing the node', async () => {
+    const f = await ready()
+    await f.service.store.update(f.canvasId, (s) => {
+      const p = (s.graph.nodes[0].params as any).seedAudio
+      p.format = 'mp3'; p.subtitles = ['srt']; p.sourceSubtitles = ['jsonl']
+    })
+    const before = f.service.store.state(f.canvasId).graph
+    expect(await f.call('canvas_confirm_audio', { nodeIds: [f.nodeId] })).toMatchObject({ isError: false,
+      value: { approved: true, targets: [{ outputs: { audio: true, video: false, subtitles: [], sourceSubtitles: [] } }] } })
+    expect(f.service.store.state(f.canvasId).graph).toEqual(before)
+    expect(f.service.store.state(f.canvasId).tasks).toEqual([])
+  })
+  it.each(['params', 'model', 'takeover'] as const)('rejects a stale authorization after %s changes', async (change) => {
+    const f = await ready(), generate = vi.spyOn(f.service, 'generate')
+    expect(await f.call('canvas_confirm_audio', { nodeIds: [f.nodeId] })).toMatchObject({ value: { approved: true } })
+    if (change === 'params') await f.service.store.update(f.canvasId, (s) => { s.graph.nodes[0].prompt = '不同的新台词' })
+    if (change === 'model') await f.service.store.seedAudio.saveSettings({ revision: 1, api_base: SEED_AUDIO_BASE, model_id: SEED_AUDIO_MODEL, api_key: 'changed-key' })
+    if (change === 'takeover') await f.coordinator.takeover(f.canvasId)
+    const invoke = change === 'takeover' ? f.rawCall : f.call
+    expect(await invoke('canvas_generate', { operationId: randomUUID(), nodeId: f.nodeId, revision: 1 })).toMatchObject({ isError: true })
+    expect(generate).not.toHaveBeenCalled()
+  })
+  it('refuses changes while the confirmation card is open and never creates a paid task', async () => {
+    const f = await ready()
+    f.answer()
+    f.agent.ctx.on('user-questions/request', async (r) => {
+      await f.service.store.update(f.canvasId, (s) => { s.graph.nodes[0].prompt = '卡片打开后改动' })
+      return { answers: [{ id: r.questions[0].id, selected: [r.questions[0].options[0].label] }] }
+    })
+    expect(await f.call('canvas_confirm_audio', { nodeIds: [f.nodeId] })).toMatchObject({ isError: true })
+    expect(f.service.store.state(f.canvasId).tasks).toEqual([])
+  })
+})
 async function saveScenePlan(f: Awaited<ReturnType<typeof fixture>>) {
   const scene = scenePlanFixture(), child = await f.child('assets'), artifactId = randomUUID()
   const saved = await f.registry.execute({ agent: child, name: 'creative_artifact_save',
@@ -1205,8 +1279,8 @@ describe('Three-layer Agent skills and capabilities', () => {
     expect(get).not.toHaveBeenCalled()
     expect(f.contexts.find((entry) => entry.name === 'canvas:skills').text({ agent: f.agent })).toBe('')
   })
-  it('mounts all 37 skills once and requires governance for unknown roles and cross-role task choices', async () => {
-    expect(PACKAGED_SKILLS.size).toBe(37)
+  it('mounts all 38 skills once and requires governance for unknown roles and cross-role task choices', async () => {
+    expect(PACKAGED_SKILLS.size).toBe(38)
     expect(new Set(Object.values(AGENT_CAPABILITIES).flatMap((policy) => policy.skills))).toEqual(new Set(PACKAGED_SKILLS.keys()))
     const f = await fixture()
     const spawn = vi.fn(); Object.assign(f.ctx.subagents, { startActivation: spawn })
@@ -1224,9 +1298,9 @@ describe('Three-layer Agent skills and capabilities', () => {
     expect(list).toMatchObject({ isError: false })
     const references = list.value.skills.filter((skill: any) =>
       !['canvas-creative-source-reading', 'canvas-model-aware-references', 'canvas-generation-prompt-craft', 'canvas-saved-artifact-handoff',
-        ...Object.values(MODEL_PROMPT_SKILLS)].includes(skill.name))
+        'canvas-tts-specification', ...Object.values(MODEL_PROMPT_SKILLS)].includes(skill.name))
       .flatMap((skill: any) => skill.resources.map((path: string) => ({ name: skill.name, path })))
-    expect(references).toHaveLength(role === 'main' ? 5 : role === 'shots' ? 4 : 3)
+    expect(references).toHaveLength(role === 'main' ? 5 : role === 'shots' ? 4 : role === 'audio' ? 2 : 3)
     expect(list.value.skills.filter((skill: any) => skill.loaded).map((skill: any) => skill.name).sort())
       .toEqual([...AGENT_CAPABILITIES[role].required].sort())
     for (const reference of references) {

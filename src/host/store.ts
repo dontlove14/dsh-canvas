@@ -14,6 +14,10 @@ export interface Output {
   authenticated?: boolean
   width?: number
   height?: number
+  kind?: MediaKind | 'subtitle'
+  description?: string
+  trackType?: string
+  subtitleRole?: 'generated' | 'source' | 'input'
 }
 export interface TaskPrivate { key: string; issued: boolean; outputs?: Output[] }
 export function detectMedia(bytes: Buffer): { kind: MediaKind; mime: string } | undefined {

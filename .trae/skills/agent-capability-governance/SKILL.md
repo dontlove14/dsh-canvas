@@ -26,3 +26,5 @@ description: Maintain the canvas Agent, Skill and host permission design. Use wh
 按[ADR-0129](../../../docs/adr/0129-opened-canvas-read-and-native-edit-cards.md)，当前会话真实owner界面打开且载入的画布自动只读，openedCanvas仅取受顺序/实例/挂载/5秒时效守卫的报告；关闭或切换失效，明确撤销不由同一选择心跳恢复。工具输入和GET候选不能创建批准。编辑缺权主动用canvas_api_access原生卡片，真实允许答案才授予edit；批准后新快照，取消/拒绝/迟到不恢复。#空态用无插入提示，原控制与精确写权限保持。
 
 客户预设#菜单与输入提示共用真实挂载资格；choices/resolve仅当前实例/挂载read批准画布，读取前后核授权指纹，不开放file或取得edit/control。收到引用沿精确canvasId/nodeId/assetId的inspect detail处理，随包方法与目录/撤权/迟到反例同步；不按预设名或基础插件安装推断资格。
+
+音频按[ADR-0131](../../../docs/adr/0131-model-bound-audio-generation-and-post-production.md)：主级kind=audio选择真实服务，专业modelKinds及族方法绑定；Doubao另用canvas_confirm_audio原生卡冻结用途/声音/真实输入/输出及每节点一次收费任务。旧Fish allowTts不授分轨/翻配；专业角色不生成/注册，voice仍暂停，客户九工具无新增正式音频权限。同步unknown不重POST，多音轨/字幕/视频原身份复验，接管/取消及迟到守卫与随包hash一起维护。

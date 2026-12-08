@@ -194,7 +194,7 @@ describe('image model controls', () => {
     expect(container.querySelectorAll('.dc-provider-model')).toHaveLength(0)
     expect(container.querySelector('form')).toBeNull()
     expect(container.querySelector('input[type="password"]')).toBeNull()
-    act(() => { button('TTS 设置', container).click() })
+    act(() => { button('音频设置', container).click() })
     await act(async () => { await Promise.resolve() })
     expect(container.textContent).toContain('供应商：Model Link')
     keyValue(container, 'tts-ui-secret')

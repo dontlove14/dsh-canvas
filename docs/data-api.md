@@ -1,5 +1,25 @@
 # 数据与 HTTP 接口参考
 
+0.2.185音频沿原owner `POST /api/canvas/v2/tts-generate?canvas=<ID>`，body仍为`{nodeId,revision,requestId}`。旧TtsParams省略service按Fish；Doubao为`type:"tts",service:"seed-audio",seedAudio:<完整参数>`，原prompt保存台词/声音脚本，宿主编译新任务快照。默认参数与约束见[共享契约](../src/shared/seedAudio.ts)。最小调用：使用原图真实节点与保存修订，节点参数从`defaultSeedAudioParams()`构造，描述声音无需假音频；HTTP仅提交既有节点，不自动创建节点。
+
+0.2.188新Doubao提交统一`format:"wav",subtitles:[],sourceSubtitles:[]`，无新请求字段或权限。旧图中的MP3/Ogg/字幕选项仍能读取保存，但新快照与原生收费卡按固定输出投影，节点不自动改写。原requestId恢复旧任务时保留原快照；历史字幕下载和retry-save保持。`subtitleId`仍为真实目标语言SRT输入，不是输出字幕开关。供应商多返回未请求字幕不保存。
+
+| 路由（/api/canvas/v2/下） | 请求 | 成功及边界 |
+| --- | --- | --- |
+| seed-audio-settings | GET；POST `{revision,api_base,model_id,endpoint_id?,api_key?}` | 200配置掩码；revision CAS，固定方舟Base/模型，空Key显式清除，省略保留；完整Key只走owner settings-secret scope=seed-audio |
+| doubao-voice-catalog | GET；POST `{revision,voices:[{id,name,voiceType,modelFamily}]}` | 200同格式及新revision；owner配置、no-store，无canvas参数/云端请求。严格字段与修订CAS，冲突409 SETTINGS_CONFLICT；损坏保存文件500 VOICE_CATALOG_INVALID，不恢复默认；校验失败400 |
+| seed-audio-subtitle?canvas=ID | POST `{requestId,text}` | 200 `{id,filename}`；真实SRT≤1MB、时间格式/顺序校验，原requestId+hash恢复 |
+| seed-audio-voices?canvas=ID | GET；POST `{requestId,assetId,name}` | 200本画布音色/注册回执；当前账户、真实音频hash、原requestId及file ID绑定，处理中/unknown不重上传 |
+| seed-audio-voice-refresh?canvas=ID | POST `{id}` | 200原file ID状态；无原ID拒绝，不注册 |
+| seed-audio-results?canvas=ID&taskId=ID | GET | 200 `{tracks:[{assetId,type?,description?}],usageMs?,files:[{id,canvasId,filename,role}]}`；核原任务范围，无locator/凭据 |
+| seed-audio-file?canvas=ID&taskId=ID&id=ID | GET | 200原任务字幕下载短签URL/到期；核归属和原文件，输入SRT与生成字幕分别展示 |
+
+0.2.187官方音色目录是全局配置，与`seed-audio-voices`的本画布注册音色分开。GET缺文件返回内置606条记录/601个voice_type；POST最小流程：先GET取得revision/voices，在voices追加真实`{id:UUID,name:"实际名称",voiceType:"官方ID",modelFamily:"tts-2.0"}`后POST同一对象。id必须唯一UUID，name去首尾空白1–120字符，voiceType仅字母/数字/下划线/连字符1–200字符，modelFamily为tts-2.0/s2s-legacy/tts-1.0，最多2000条；同名称/ID/版本组合不重复，不同名称可作别名。空数组明确清空，不回退；保存先原子落盘，升级不覆盖用户修改。收到冲突或不明保存回复先GET核对原配置，不自动覆盖/重POST。无自动补写节点、注册、试听或生成。Seed Audio新选择仅TTS2.0组，旧任务/节点精确speakerId不变。
+
+共用Harness owner鉴权与原手动控制守卫；非法字段/格式400，失权403，错误画布/任务/附件404，配置或图CAS、请求复用及文件变化409，大小超限413。同步20分钟任务只提交一次，无外部ID轮询；unknown仅核原requestId，已接收结果保存失败用原retry-save，不再次生成。TaskSummary可选audioService取真实任务快照；resultIds仅真实音频/视频，字幕在sidecar；源音频节点输出端口只接受实际音轨。音轨/字幕数量不匹配标部分失败且保留已成功项。
+
+内置main新工具`canvas_confirm_audio({nodeIds})`仅对已准备Doubao节点发原生确认卡，真实允许答案绑定控制epoch、模型指纹、声音/素材/参数/输出和每节点一次收费请求；不写图/注册/提交。`canvas_select_model`支持kind=audio，专业任务modelKinds支持audio；executor仍原canvas_generate及精确allowTts清单。缺权限403 AGENT_AUDIO_AUTHORIZATION_REQUIRED，确认期间变化409 AGENT_AUDIO_AUTHORIZATION_STALE，模型失效按原AGENT_MODEL_*错误；不自动重新授权或生成。客户九工具和有限草稿保持，见[ADR-0131](adr/0131-model-bound-audio-generation-and-post-production.md)。
+
 0.2.182原owner POST `/api/canvas/v2/generate?canvas=<真实ID>`可选`camera:{sourceAssetId,modelId,pose:{azimuth,elevation,distance,lens},params:{size,n,background?,quality?},instruction?}`。nodeId/revision/requestId保持必填；pose角度0–360、−90–90，distance1–10，lens为standard/fisheye；instruction最多4000字符。params只接受当前图片尺寸/数量/背景/质量，能力同原模型校验；未知字段拒绝。省略camera保持原生成；不能与finalize/mock/tts合并。
 
 最小请求：从真实当前节点素材与已配置模型取得sourceAssetId/modelId和合法size，发送`{nodeId,revision,requestId,camera:{sourceAssetId,modelId,pose:{azimuth:45,elevation:30,distance:5,lens:"standard"},params:{size,n:1}}}`。响应202为原TaskSummary，新任务仍属原nodeId。宿主核同节点原assetId/历史resultIds、ready原文件、参考图模型及已保存修订，再生成模型族提示词；snapshot沿原model/prompt/params/referenceIds，无新图字段。拒绝使用其他节点/画布素材。
@@ -345,6 +365,7 @@ dataDir/
   models.json                  公开模型配置
   model-bindings.json          modelId → credentialRef
   tts-settings.json            FishTTS endpoint / revision / service ID / credentialRef，无Key
+  seed-audio/voice-catalog.json 全局Doubao音色名称/voice_type/版本/revision；首次用户保存才创建
   vault/                       仅开发 LocalVault 明文版本文件
   staging/                     未完成上传 / 输出恢复暂存，成功清理
 系统临时目录/dsh-canvas-decode-*/   解码临时文件，完成清理

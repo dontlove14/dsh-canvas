@@ -1,5 +1,9 @@
 # 文档导航与维护约定
 
+Doubao可维护官方音色目录见[音频协议](providers.md#doubao-seed-audio-15)、[来源与完整hash](doubao-voice-catalog-source.json)、[配置接口](data-api.md)与[ADR-0131](adr/0131-model-bound-audio-generation-and-post-production.md)，手验628–631。
+
+音频节点Fish/Doubao五用途、真实多音轨/字幕/视频、音色注册与原生收费授权见[ADR-0131](adr/0131-model-bound-audio-generation-and-post-production.md)；入口和参数见[模型协议](providers.md#doubao-seed-audio-15)，手验616–625。
+
 多角度相机的模型族提示词、原图片节点编辑与回执恢复见[ADR-0130](adr/0130-multiangle-camera-and-same-node-image-editing.md)；官方依据见[十个生图型号调研](proposals/multiangle-camera-prompt-research.md)。
 
 执行清单统一受控画布目标、原输入回执和派发前场景预检见[ADR-0119](adr/0119-execution-admission-and-scene-preflight.md)；0.2.164人工验收538–540。

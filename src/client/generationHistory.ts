@@ -13,7 +13,7 @@ export function generationHistory(nodeId: string, tasks: readonly TaskSummary[],
     .sort((a, b) => b.task.createdAt - a.task.createdAt || b.index - a.index)
     .map(({ task }) => ({ task, results: task.resultIds.flatMap((id) => {
       const asset = byId.get(id)
-      return asset ? [asset] : []
+      return asset && (!task.audioService || asset.kind === 'audio') ? [asset] : []
     }) }))
 }
 
@@ -43,7 +43,8 @@ export function historyEditorAnchor(node: CanvasNode, cards: readonly Generation
 export function historyFrame(cards: readonly GenerationCard[], audio: boolean, expanded: boolean,
   dimensions: HistoryDimensions = EMPTY_HISTORY_DIMENSIONS) {
   const frames = (expanded ? cards : cards.slice(0, 1)).map((card) => {
-    if (audio) return { cell: { width: 360, height: 180 }, columns: 1, width: 360, height: 180 }
+    if (audio) return { cell: { width: 360, height: 180 }, columns: 1, width: 360,
+      height: expanded ? Math.max(1, card.results.length) * 190 - 10 : 180 }
     const asset = card.results[0], measured = asset && dimensions[asset.id]
     return generationFrame(asset && measured ? { ...asset, ...measured } : asset, card.results.length, expanded)
   })

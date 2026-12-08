@@ -1,8 +1,26 @@
 # 模型协议与媒体参考
 
-文档类型：参考；负责人：项目维护者；最近核对：2026-11-19。复核周期和触发条件见[文档导航](index.md)。
+文档类型：参考；负责人：项目维护者；最近核对：2026-12-08。复核周期和触发条件见[文档导航](index.md)。
 
 本页描述[已实现的适配器](../src/host/providers.ts)与[能力定义](../src/shared/contracts.ts)，不是对任何厂商当前线上 API 的兼容认证。真实账户联调仍见[验证记录](verification.md)。
+
+## Doubao Seed Audio 1.5
+
+在原「音频生成」节点选择Doubao，用途为单人配音、多人剧情、音频分轨。视频配声/翻配从视频卡外「声音」菜单和右键进入，打开后固定对应用途；音频卡外及右键可准备分轨，确认提交才创建节点和真实原素材引用。下方卡片保留模型、用途和文字，其他设置点击「参数设置」，按用途显示角色与声音、参考管理、音轨或翻配及输出参数；本次音轨、视频、字幕操作也可在弹层查看。FishTTS仍只用一份真实参考音频，外部保留真实原文和新台词，语速/音量在参数弹层。
+
+设置内音频服务分别保存Fish与Doubao凭据。Doubao固定Base `https://ark.cn-beijing.volces.com/api/v3`与模型`doubao-seed-audio-1-5-261128`，API Key使用Bearer，可选已开通的EP；不与Fish共用Key或自动回退。
+
+设置→无限画布→「Doubao 音色列表」维护名称和voice_type，可搜索/分页及手动新增、编辑、确认删除。内置[官方目录](https://docs.volcengine.com/docs/doubao-voice/tone-list-3?lang=zh)2026-12-08全部606条名称记录、601个ID（473条TTS2.0、25条S2S-O/SC-2.0、108条TTS1.0），跨语言同ID名称逐条保留；来源与hash见[来源清单](doubao-voice-catalog-source.json)。Seed Audio官方音色选择按其speaker文档只取TTS2.0组，手动新增默认该组；其他组在设置可维护，不推定兼容。目录编辑不改旧节点/任务声音，缺失旧ID仍显示原值，新任务使用所选原voice_type编译为`speaker://<voice_type>`，不将自有注册file ID混入官方目录。
+
+配音支持自然语言声音描述、官方speaker ID、2–30秒WAV/MP3参考音频或本画布已注册音色；台词、表演、背景和时间要求分别填写。默认干净人声，模型不支持纯音乐生成。角色编号由宿主按真实来源编排。最多6份声音（含官方/注册声音）、1份视频或1张图片；图片不可混用音视频或官方声音。分轨仅一份2–360秒音频，最多6条目标轨。翻配仅一份中文/英文源视频，目标语言取当前30种列表，自动翻译可填术语，字幕翻配上传真实目标SRT；不传外部音色或韵律。
+
+视频需4–360秒MP4/MOV、12–60FPS，宽高300–6000、总像素172800–2086876、比例0.4–2.5、≤200MiB。图片PNG/JPEG/WebP≤20MiB；参考音频≤15MiB，分轨≤90MiB。接受和供应商提交前按原文件hash及实际探测校验。0.2.188起新任务固定WAV、生成/原文字幕均不输出，采样率8000/16000/24000/32000/44100/48000，语速/音量整数−50至100，音调−12至12；分轨/翻配不发送韵律。旧节点参数不自动改写，新任务快照固定输出；旧任务格式和字幕文件读取/恢复保持，字幕翻配的真实目标SRT仍为输入。
+
+同步POST `contents/generations`，单数content使用text/audio_url/video_url/image_url与实际role；新任务include仅按需选择视频，不请求字幕，也不保存供应商额外返回的未请求字幕。旧快照仍按原请求解析SRT/JSONL。最长等待20分钟，至多5个并发。响应content.audios含真实url/type/description，可附video_url和历史请求字幕；临时URL24小时，立即保存原文件，usage.duration_ms只报告计费用量。没有异步查询API；发出后丢回执保持unknown，不轮询、不自动重提。部分缺轨/附件失败保留成功文件，保存失败只恢复原输出。
+
+注册音色由用户显式「保存此参考为音色」提交真实音频，Files API用purpose=voice；本地按账户、源hash、原requestId和官方file-v-ID绑定。相同源的处理中/unknown不重新上传；有file ID才核对原记录，切账户/到期不使用。原音视频、参考与任务不覆盖。音频端口仅音轨；视频结果在附件面板显式放入画布后连接。
+
+内置Agent先`canvas_select_model(kind=audio)`，audio专业任务声明modelKinds；主级用`canvas_confirm_audio`对准备好的Doubao节点确认每节点一次收费任务，精确输入、声音和输出冻结。旧allowTts、模型选择和Skill都不扩大权限；客户预设仍仅有限草稿，无正式设置/生成。决策见[ADR-0131](adr/0131-model-bound-audio-generation-and-post-production.md)，官方来源见[调研](proposals/doubao-seed-audio-1-5-canvas-integration-v0.1.md)。
 
 ## Kling 4.0（0.2.107）
 

@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto'
 import { Readable } from 'node:stream'
 import { Store } from './store'
 import { Providers, ProviderFailure, DEFAULT_IMAGE_REQUEST_TIMEOUT_MS, type ProviderResult, type ReviewReferenceResolver } from './providers'
-import { BUSY_STATUSES, TRACKED_STATUSES, isTtsSnapshot, type Task, type TaskStatus } from '../shared/contracts'
+import { BUSY_STATUSES, TRACKED_STATUSES, isTtsSnapshot, isSeedAudioSnapshot, type Task, type TaskStatus } from '../shared/contracts'
+import { SEED_AUDIO_TIMEOUT_MS } from '../shared/seedAudio'
 import { sql, type Statement } from './persistence/database'
 import { Uploads } from './media/uploads'
 import { isMockModel } from '../shared/mockModels'
@@ -40,7 +41,7 @@ export class CanvasRuntime {
         // Local failure does not assert that the provider performed no side effect.
         if (!task.providerTaskId && data?.issued && !data.outputs?.length && !task.resultIds.length) {
           const detail = await this.store.taskDetail(task.workspaceId, task.id)
-          if (!detail.externalCompletedAt) await this.patch(task, { status: 'failed' })
+          if (!detail.externalCompletedAt && !isSeedAudioSnapshot(task.snapshot)) await this.patch(task, { status: 'failed' })
         }
         continue
       }
@@ -48,7 +49,7 @@ export class CanvasRuntime {
       if (!data) await this.patch(task, { status: task.providerTaskId ? 'save_failed' : 'failed', error: '任务恢复凭据版本缺失，请检查备份' })
       else if (!task.providerTaskId && data.issued && !data.outputs?.length) {
         const detail = await this.store.taskDetail(task.workspaceId, task.id)
-        await this.patch(task, { status: detail.externalCompletedAt ? 'save_failed' : 'failed', error: detail.externalCompletedAt ? '外部已完成，但原结果描述未能持久保存；请核对后结束本地等待' : '上次提交中断，未取得可用结果；不会自动重提' })
+        await this.patch(task, { status: detail.externalCompletedAt ? 'save_failed' : isSeedAudioSnapshot(task.snapshot) ? 'unknown' : 'failed', error: detail.externalCompletedAt ? '外部已完成，但原结果描述未能持久保存；请核对后结束本地等待' : '上次提交中断，未取得可用结果；不会自动重提' })
       }
     }
     this.timer = setInterval(() => this.wake(), 250); this.timer.unref(); this.wake()
@@ -76,19 +77,23 @@ export class CanvasRuntime {
     for (const task of this.store.pendingTasks()) {
       if (this.active.size >= this.config.maxConcurrentTasks) return
       if (!ready.has(task.id) || this.active.has(task.id)) continue
+      if (isSeedAudioSnapshot(task.snapshot) && [...this.active.keys()].filter((id) =>
+        this.store.allStates().some((s) => s.tasks.some((t) => t.id === id && isSeedAudioSnapshot(t.snapshot)))).length >= 5) continue
       const running = this.execute(task).catch(async (error) => {
         const current = this.store.state(task.workspaceId).tasks.find((t) => t.id === task.id)
         if (!current || !BUSY_STATUSES.has(current.status)) return
         const data = await this.store.taskPrivate(task.id).catch(() => null)
         if (this.controller.signal.aborted) {
           // Preserve known external identity or downloaded descriptors; never label shutdown as provider failure.
-          if (!current.providerTaskId && data?.issued && !data.outputs) await this.patch(current, { status: 'failed', error: '宿主停止时未取得提交结果；不会自动重提' })
+          if (!current.providerTaskId && data?.issued && !data.outputs) await this.patch(current, { status: isSeedAudioSnapshot(current.snapshot) ? 'unknown' : 'failed', error: '宿主停止时未取得提交结果；不会自动重提' })
           return
         }
         const message = this.store.redact(error instanceof Error ? error.message : '任务执行失败', [data?.key ?? ''])
         await this.store.recordTaskFailure(task.id, error instanceof Error ? error.message : '任务执行失败', [data?.key ?? ''], taskProgramError(error)).catch(() => {})
         const saving = !!data?.outputs || current.status === 'saving'
         let status: TaskStatus = saving ? 'save_failed' : 'failed'
+        if (isSeedAudioSnapshot(current.snapshot) && data?.issued && !saving
+          && !(error instanceof ProviderFailure && error.definitive)) status = 'unknown'
         if (current.providerTaskId && !data?.outputs && !saving) status = error instanceof ProviderFailure && error.definitive ? 'unknown' : current.status
         await this.patch(current, { status, error: message }, [sql("UPDATE task_details SET failure_stage=?,failure_code=?,failure_message=?,next_run_at=? WHERE task_id=?", [saving ? 'storage' : current.providerTaskId ? 'poll' : 'submit', error instanceof ProviderFailure ? 'PROVIDER_ERROR' : 'TRANSPORT_OR_STORAGE_ERROR', message, Date.now() + this.pollDelay(current), task.id])])
       }).catch(() => {}).finally(async () => {
@@ -119,7 +124,7 @@ export class CanvasRuntime {
   }
   private async execute(task: Task): Promise<void> {
     // Image submissions can outlive the generic download/video deadline.
-    const requestTimeoutMs = task.snapshot.model.kind === 'image'
+    const requestTimeoutMs = isSeedAudioSnapshot(task.snapshot) ? SEED_AUDIO_TIMEOUT_MS : task.snapshot.model.kind === 'image'
       ? Math.max(this.config.requestTimeoutMs, this.config.imageRequestTimeoutMs ?? DEFAULT_IMAGE_REQUEST_TIMEOUT_MS)
       : this.config.requestTimeoutMs
     await this.store.db.batch([sql('UPDATE task_details SET lease_owner=?,lease_until=? WHERE task_id=? AND (lease_owner IS NULL OR lease_until<?)', [this.store.db.token, Date.now() + requestTimeoutMs * 8, task.id, Date.now()], 'run', 1)])
@@ -132,7 +137,7 @@ export class CanvasRuntime {
         result = { status: 'completed', outputs: await this.attempt(task, 'mock-render', () => renderMock(task, this.store, this.controller.signal, (progress) => this.patch(task, { progress }))) }
       } else if (task.providerTaskId) result = await this.attempt(task, 'poll', () => this.providers.forTask(task.id, 'poll').poll(task.snapshot, data.key, task.providerTaskId!))
       else {
-        if (data.issued) { await this.patch(task, { status: 'failed', error: '之前的提交未取得可用结果；不会自动重提' }); return }
+        if (data.issued) { await this.patch(task, { status: isSeedAudioSnapshot(task.snapshot) ? 'unknown' : 'failed', error: '之前的提交未取得可用结果；不会自动重提' }); return }
         await this.store.verifyReferences(task.id)
         const prepared = await this.attempt(task, 'prepare-references', () => this.providers.prepare(task.snapshot, task.id))
         const submit = async () => {
@@ -151,6 +156,12 @@ export class CanvasRuntime {
       if (result.id && result.providerCreatedAt && 'draft' in task.snapshot.params && task.snapshot.params.draft)
         await this.store.recordSeedanceCreation(task.id, result.id, result.providerCreatedAt)
       if (result.status === 'failed') await this.store.recordTaskFailure(task.id, result.error ?? '外部生成失败', [data.key]).catch(() => {})
+      if (isSeedAudioSnapshot(task.snapshot) && result.outputs) {
+        // Store the synchronous receipt before publishing or changing task status.
+        await this.store.seedAudio.recordOutputs(task.id, result.outputs, { usageMs: result.usageMs, responseId: result.responseId, missingOutputs: result.missingOutputs })
+        data.outputs = result.outputs
+        await this.store.writeTaskPrivate(task.id, data)
+      }
       await this.patch(task, { ...(result.id ? { providerTaskId: result.id } : {}), status: result.outputs ? 'saving' : result.status, progress: result.progress, error: result.error ? this.store.redact(result.error, [data.key]) : undefined }, [
         sql('UPDATE task_details SET external_status=?,next_run_at=? WHERE task_id=?', [result.status, Date.now() + this.pollDelay(task), task.id]),
         ...(result.status === 'failed' ? [sql("UPDATE task_details SET phase='failed',failure_stage='provider',failure_code=?,failure_message=? WHERE task_id=?", [this.store.redact(result.errorCode ?? 'EXTERNAL_FAILED', [data.key]), this.store.redact(result.error ?? '外部生成失败', [data.key]), task.id])] : []),
@@ -167,6 +178,13 @@ export class CanvasRuntime {
     let firstProgramError = false
     for (const output of data.outputs!) {
       try {
+        if (output.kind === 'subtitle') {
+          if (await this.store.seedAudio.recoverSubtitle(task.id, output.id)) continue
+          await this.attempt(task, 'publish', async () => this.store.seedAudio.saveSubtitle(task.workspaceId, task.id, output,
+            await this.providers.forTask(task.id, 'publish').outputStream(output, task.snapshot, data.key)))
+          continue
+        }
+        const kind = output.kind ?? task.snapshot.model.kind
         const existing = await this.store.publishedAsset(task.workspaceId, output.id)
         const asset = existing ?? await this.attempt(task, 'publish', async () => {
           const staged = await this.store.db.get('SELECT id FROM canvas_assets WHERE canvas_id=? AND id=?', [task.workspaceId, output.id])
@@ -174,7 +192,7 @@ export class CanvasRuntime {
           const [width, height] = isTtsSnapshot(task.snapshot) ? [] : task.snapshot.params.size.split('x').map(Number)
           const dimensions = !isTtsSnapshot(task.snapshot) && isMockModel(task.snapshot.model) ? { width, height, ...(task.snapshot.model.kind === 'video' ? { duration: task.snapshot.params.seconds } : {}) }
             : (isBananaImage(task.snapshot.model) || isSeedreamImage(task.snapshot.model)) && output.width && output.height ? { width: output.width, height: output.height } : {}
-          return this.store.saveMedia(source, { id: output.id, kind: task.snapshot.model.kind, filename: output.filename, createdAt: Date.now(), nodeId: task.nodeId, taskId: task.id, ...dimensions }, this.config.maxMediaBytes, task.snapshot.model.kind, this.controller.signal)
+          return this.store.saveMedia(source, { id: output.id, kind, filename: output.filename, createdAt: Date.now(), nodeId: task.nodeId, taskId: task.id, ...dimensions }, this.config.maxMediaBytes, kind, this.controller.signal)
         })
         await this.store.update(task.workspaceId, (state) => {
           if (!state.assets.some((a) => a.id === asset.id)) state.assets.push(asset)
@@ -189,8 +207,10 @@ export class CanvasRuntime {
     }
     if (saveErrors.length) throw new Error(`${saveErrors.length} 份结果保存失败：${saveErrors[0]}`, { cause: firstProgramError ? 'canvas:program-error' : undefined })
     const expected = !isTtsSnapshot(task.snapshot) && task.snapshot.model.kind === 'image' ? task.snapshot.params.n : data.outputs!.length
-    const partial = data.outputs!.length !== expected
-    const error = partial ? `部分失败：请求 ${expected} 张，已保存 ${data.outputs!.length} 张；未自动重提` : undefined
+    const missing = isSeedAudioSnapshot(task.snapshot) ? (await this.store.seedAudio.receipt(task.id)).missingOutputs ?? [] : []
+    const partial = data.outputs!.length !== expected || missing.length > 0
+    const error = missing.length ? `部分成果缺失：${missing.join('、')}；已保存其他成果，未自动重提`
+      : partial ? `部分失败：请求 ${expected} 张，已保存 ${data.outputs!.length} 张；未自动重提` : undefined
     await this.patch(task, { status: partial ? 'failed' : 'completed', progress: 100, error }, partial ? [
       sql("UPDATE task_details SET phase='failed',failure_stage='provider',failure_code='PARTIAL_RESULT',failure_message=? WHERE task_id=?", [error!, task.id]),
     ] : [])

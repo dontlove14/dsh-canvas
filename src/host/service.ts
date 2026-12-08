@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { rm } from 'node:fs/promises'
 import { Readable } from 'node:stream'
 import { z } from 'zod'
-import { API_ROOT, IdSchema, WorkspaceIdSchema, ModelInputSchema, CanvasGraphSchema, TRACKED_STATUSES, validateGeneration, validateGraph, isGeneration, nodeMediaKind, type CanvasGraph, type Task, type WorkspaceState, type TaskAction } from '../shared/contracts'
+import { API_ROOT, IdSchema, WorkspaceIdSchema, ModelInputSchema, CanvasGraphSchema, TRACKED_STATUSES, validateGeneration, validateGraph, isGeneration, nodeMediaKind, type Asset, type CanvasNode, type CanvasGraph, type Task, type WorkspaceState, type TaskAction } from '../shared/contracts'
 import { V2_ROOT, MutationSchema, NameSchema, parseTaskSearchParams, SeedanceFinalizeSchema, type SeedanceFinalize, type GraphMutation } from '../shared/v2'
 import { CanvasError, Store } from './store'
 import { CanvasRuntime } from './runtime'
@@ -13,7 +13,9 @@ import { mockRecord, validateMockGeneration } from '../shared/mockModels'
 import { resolvePrompt } from '../shared/promptMentions'
 import { resolveKlingPrompt } from '../shared/kling'
 import { WaveformCache } from './media/waveforms'
-import { TtsSettingsInputSchema, TtsParamsSchema, TtsTaskSnapshotSchema, isTtsParams, validateTtsText, validateTtsReferences, type AnyTaskSnapshot } from '../shared/contracts'
+import { TtsSettingsInputSchema, TtsParamsSchema, TtsTaskSnapshotSchema, SeedAudioTaskSnapshotSchema, isTtsParams, isSeedAudioSnapshot, validateTtsText, validateTtsReferences, type AnyTaskSnapshot } from '../shared/contracts'
+import { SeedAudioSettingsInputSchema, fixedSeedAudioOutputParams, seedAudioReferenceLimit } from '../shared/seedAudio'
+import { DoubaoVoiceCatalogSchema } from '../shared/doubaoVoiceCatalog'
 import { ChatAudioHandleSchema, ChatAudioResultSchema, type ChatAudioResult } from '../shared/chatAudio'
 import { StorageInputSchema, MediaUrlsSchema, MediaVariantSchema } from '../shared/objectStorage'
 import type { StorageFactory } from './object-storage/types'
@@ -75,6 +77,13 @@ export const routeDefinitions = [
   { suffix: 'mock-generate', methods: ['POST'] as const, requestBody: 'buffered' as const },
   { suffix: 'tts-generate', methods: ['POST'] as const, requestBody: 'buffered' as const },
   { suffix: 'tts-settings', methods: ['GET', 'POST'] as const, requestBody: 'buffered' as const },
+  { suffix: 'seed-audio-settings', methods: ['GET', 'POST'] as const, requestBody: 'buffered' as const },
+  { suffix: 'doubao-voice-catalog', methods: ['GET', 'POST'] as const, requestBody: 'buffered' as const },
+  { suffix: 'seed-audio-subtitle', methods: ['POST'] as const, requestBody: 'buffered' as const },
+  { suffix: 'seed-audio-results', methods: ['GET'] as const, requestBody: 'buffered' as const },
+  { suffix: 'seed-audio-file', methods: ['GET'] as const, requestBody: 'buffered' as const },
+  { suffix: 'seed-audio-voices', methods: ['GET', 'POST'] as const, requestBody: 'buffered' as const },
+  { suffix: 'seed-audio-voice-refresh', methods: ['POST'] as const, requestBody: 'buffered' as const },
   { suffix: 'audio-result', methods: ['GET'] as const, requestBody: 'buffered' as const },
   { suffix: 'tasks', methods: ['GET'] as const, requestBody: 'buffered' as const },
   { suffix: 'task-search', methods: ['GET'] as const, requestBody: 'buffered' as const },
@@ -177,6 +186,16 @@ export class CanvasService {
     const receipt = await this.store.db.get('SELECT committed_revision AS revision,commit_hash AS commitHash,has_changes AS hasChanges FROM canvas_mutations WHERE canvas_id=? AND mutation_id=?', [canvas, input.mutationId])
     return { ...snapshot, mutation: { id: input.mutationId, replay, ...receipt } }
   }
+  async prepareSeedAudio(canvas: string, node: CanvasNode, graph: CanvasGraph, assets: readonly Asset[], signal: AbortSignal) {
+    if (!isTtsParams(node.params) || node.params.service !== 'seed-audio' || !node.params.seedAudio)
+      throw new CanvasError('请选择 Doubao 音频生成节点')
+    const references = graph.edges.filter((e) => e.target === node.id).map((e) => {
+      const asset = assets.find((a) => a.id === e.assetId)
+      if (!asset) throw new CanvasError('音频参考不可用', 409)
+      return asset
+    })
+    return this.store.seedAudio.prepare(canvas, node.prompt, node.params.seedAudio, references, signal)
+  }
   async generate(canvas: string, nodeId: string, revision: number, requestId: string = randomUUID(), mock = false, tts = false, beforeCommit?: () => void, finalize?: SeedanceFinalize, camera?: CameraGeneration): Promise<Task> {
     let acceptedTaskId = ''
     let ttsCredentialRef: string | undefined
@@ -246,8 +265,6 @@ export class CanvasService {
         validateGeneration(snapshot, [])
       } else if (tts) {
         if (node.kind !== 'tts-generation') throw new CanvasError('请选择语音生成节点')
-        validateTtsText(node.prompt)
-        const service = this.store.ttsService()
         const params = TtsParamsSchema.parse(node.params)
         const referenceIds = state.graph.edges.filter((edge) => edge.target === node.id).map((edge) => edge.assetId)
         const references = referenceIds.map((id) => {
@@ -255,10 +272,22 @@ export class CanvasService {
           if (!asset) throw new CanvasError('参考音频不可用')
           return asset
         })
-        validateTtsReferences(params, references)
-        const { reference_id: _historicalVoiceId, ...audioParams } = params
-        snapshot = TtsTaskSnapshotSchema.parse({ model: service.model, prompt: node.prompt.trim(), params: audioParams, referenceIds })
-        ttsCredentialRef = service.credentialRef
+        if (params.service === 'seed-audio') {
+          const service = this.store.seedAudio.service()
+          validateTtsReferences(params, references)
+          const compiled = await this.prepareSeedAudio(canvas, node, state.graph, state.assets, new AbortController().signal)
+          const { fishDraft: _fish, seedDraft: _seed, reference_id: _id, reference_text: _text, ...audioParams } = params
+          snapshot = SeedAudioTaskSnapshotSchema.parse({ model: service.model, prompt: compiled.prompt, originalPrompt: node.prompt,
+            params: { ...audioParams, seedAudio: fixedSeedAudioOutputParams(params.seedAudio!) }, referenceIds, audioInputs: compiled.audioInputs })
+          ttsCredentialRef = service.credentialRef
+        } else {
+          validateTtsText(node.prompt)
+          const service = this.store.ttsService()
+          validateTtsReferences(params, references)
+          const { reference_id: _historicalVoiceId, seedAudio: _seedParams, fishDraft: _fish, seedDraft: _seed, ...audioParams } = params
+          snapshot = TtsTaskSnapshotSchema.parse({ model: service.model, prompt: node.prompt.trim(), params: audioParams, referenceIds })
+          ttsCredentialRef = service.credentialRef
+        }
       } else {
         if (node.kind === 'tts-generation') throw new CanvasError('语音节点请使用语音生成接口')
         if (!node.modelId || !node.params || isTtsParams(node.params)) throw new CanvasError('请先选择模型')
@@ -276,7 +305,10 @@ export class CanvasService {
       for (const id of finalize ? [] : snapshot.referenceIds) {
         const locator = await this.store.locator(canvas, id)
         bytes += locator.bytes
-        if (isMultimodalVideo(snapshot.model)) {
+        if (snapshot.model.protocol === 'seed-audio') {
+          const asset = state.assets.find((asset) => asset.id === id)!
+          if (locator.bytes > seedAudioReferenceLimit(asset.kind, 'seedAudio' in snapshot.params && snapshot.params.seedAudio?.purpose === 'separate')) throw new CanvasError('音频参考文件超过该用途大小限制', 413)
+        } else if (isMultimodalVideo(snapshot.model)) {
           const asset = state.assets.find((asset) => asset.id === id)!
           if (locator.bytes > videoReferenceLimit(asset.kind, snapshot.model.protocol)) throw new CanvasError('视频参考素材超过单文件大小限制', 413)
         } else if (bytes > this.config.maxReferenceBytes) throw new CanvasError('参考素材总大小超过限制', 413)
@@ -298,7 +330,7 @@ export class CanvasService {
     const state = this.store.state(canvas)
     const task = input.taskId ? state.tasks.find((task) => task.id === input.taskId) : undefined
     if (input.taskId && !task) throw new CanvasError('试听任务不存在于此画布', 404)
-    const ids = input.assetId ? [input.assetId] : task?.resultIds ?? []
+    const ids = input.assetId ? [input.assetId] : task?.resultIds.filter((id) => state.assets.some((a) => a.id === id && a.kind === 'audio')) ?? []
     if (input.assetId && task && !task.resultIds.includes(input.assetId)) throw new CanvasError('音频不属于指定任务', 403)
     const assets = ids.map((id) => {
       const asset = state.assets.find((asset) => asset.id === id)
@@ -308,7 +340,8 @@ export class CanvasService {
     })
     if (task && task.snapshot.model.kind !== 'audio') throw new CanvasError('请选择语音任务', 400)
     return ChatAudioResultSchema.parse({ status: task?.status ?? 'completed', assets, ...(task?.error ? { error: task.error } : {}),
-      ...(task && isTtsParams(task.snapshot.params) ? { text: task.snapshot.prompt, voiceId: task.snapshot.params.reference_id } : {}) })
+      ...(task && isTtsParams(task.snapshot.params) ? { text: isSeedAudioSnapshot(task.snapshot) ? task.snapshot.originalPrompt : task.snapshot.prompt,
+        voiceId: task.snapshot.params.reference_id } : {}) })
   }
   async taskAction(canvas: string, id: string, action: TaskAction): Promise<void> {
     if (this.runtime.isActive(id)) throw new CanvasError('任务正在处理，请稍后重试', 409)
@@ -524,6 +557,35 @@ export class CanvasService {
       if (suffix === 'tts-settings') {
         if (request.method === 'GET') return json(this.store.ttsSettings())
         if (request.method === 'POST') return json(await this.store.saveTtsSettings(TtsSettingsInputSchema.parse(await request.json())))
+      }
+      if (suffix === 'seed-audio-settings') {
+        if (request.method === 'GET') return json(this.store.seedAudio.settings())
+        if (request.method === 'POST') return json(await this.store.seedAudio.saveSettings(SeedAudioSettingsInputSchema.parse(await request.json())))
+      }
+      if (suffix === 'doubao-voice-catalog') {
+        if (request.method === 'GET') return json(await this.store.seedAudio.voiceCatalog())
+        if (request.method === 'POST') return json(await this.store.seedAudio.saveVoiceCatalog(DoubaoVoiceCatalogSchema.parse(await request.json())))
+      }
+      if (suffix === 'seed-audio-subtitle' && request.method === 'POST') {
+        const body = z.object({ text: z.string().max(1_000_000), requestId: IdSchema }).strict().parse(await request.json())
+        return json(await this.store.seedAudio.uploadSubtitle(await requireCanvas(), body.text, body.requestId))
+      }
+      if (suffix === 'seed-audio-results' && request.method === 'GET')
+        return json(await this.store.seedAudio.resultFiles(await requireCanvas(), IdSchema.parse(url.searchParams.get('taskId'))))
+      if (suffix === 'seed-audio-file' && request.method === 'GET')
+        return json(await this.store.seedAudio.fileDownload(await requireCanvas(), IdSchema.parse(url.searchParams.get('taskId')), IdSchema.parse(url.searchParams.get('id'))))
+      if (suffix === 'seed-audio-voices') {
+        const id = await requireCanvas()
+        if (request.method === 'GET') return json({ voices: await this.store.seedAudio.voices(id, true) })
+        if (request.method === 'POST') {
+          const body = z.object({ requestId: IdSchema, assetId: IdSchema, name: z.string().trim().min(1).max(200) }).strict().parse(await request.json())
+          const record = await this.store.seedAudio.registerVoice(id, body, request.signal)
+          return json({ ...record, credentialRef: undefined })
+        }
+      }
+      if (suffix === 'seed-audio-voice-refresh' && request.method === 'POST') {
+        const body = z.object({ id: IdSchema }).strict().parse(await request.json())
+        return json(await this.store.seedAudio.refreshVoice(await requireCanvas(), body.id, request.signal))
       }
       if (suffix === 'audio-result' && request.method === 'GET') {
         const canvas = await requireCanvas()

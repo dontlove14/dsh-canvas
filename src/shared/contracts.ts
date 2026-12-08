@@ -4,6 +4,7 @@ import { GPT_IMAGE_SIZES, IMAGE_BACKGROUNDS, IMAGE_QUALITIES, isGptImage25, bana
 import { validateVideoInputs } from './video'
 import { resolveKlingPrompt, validateKlingPrompt } from './kling'
 import { supportsSeedanceDraft, seedanceFinalResolutions } from './seedanceDraft'
+import { SeedAudioParamsSchema, SeedAudioInputSchema, SEED_AUDIO_MODEL, SEED_AUDIO_BASE, validateSeedAudioReferences } from './seedAudio'
 
 export const PLUGIN_ID = 'dsh-canvas'
 export const API_ROOT = 'api/canvas'
@@ -164,6 +165,10 @@ export const TtsParamsSchema = z.object({
   reference_text: z.string().max(32000).optional(),
   speed: z.number().finite().positive().default(1),
   volume: z.number().finite().default(0),
+  service: z.enum(['fish', 'seed-audio']).optional(),
+  seedAudio: SeedAudioParamsSchema.optional(),
+  fishDraft: z.string().max(32000).optional(),
+  seedDraft: z.string().max(10000).optional(),
 }).strict()
 export type TtsParams = z.infer<typeof TtsParamsSchema>
 export function defaultTtsParams(): TtsParams { return { type: 'tts', speed: 1, volume: 0 } }
@@ -207,7 +212,7 @@ export const NodeLabels: Record<NodeKind, string> = {
   'image-asset': '图片资源',
   'video-asset': '视频资源',
   'audio-asset': '音频资源',
-  'tts-generation': '语音生成',
+  'tts-generation': '音频生成',
 }
 export function nodeMediaKind(kind: NodeKind): MediaKind {
   return kind === 'tts-generation' ? 'audio' : kind.split('-')[0] as MediaKind
@@ -289,7 +294,7 @@ export const TaskSnapshotSchema = z.object({
   }).strict().optional(),
 }).strict()
 export type TaskSnapshot = z.infer<typeof TaskSnapshotSchema>
-export const TtsTaskSnapshotSchema = z.object({
+export const FishTtsTaskSnapshotSchema = z.object({
   model: z.object({
     id: IdSchema, kind: z.literal('audio'), name: z.literal('FishTTS'),
     model_id: z.literal('fish-tts'), protocol: z.literal('fish-tts'), api_base: ApiBaseSchema,
@@ -298,11 +303,33 @@ export const TtsTaskSnapshotSchema = z.object({
   params: TtsParamsSchema,
   referenceIds: z.array(IdSchema).max(1),
 }).strict()
+export type FishTtsTaskSnapshot = z.infer<typeof FishTtsTaskSnapshotSchema>
+export const SeedAudioTaskSnapshotSchema = z.object({
+  model: z.object({
+    id: IdSchema, kind: z.literal('audio'), name: z.literal('Doubao Seed Audio 1.5'),
+    model_id: z.literal(SEED_AUDIO_MODEL), protocol: z.literal('seed-audio'), api_base: z.literal(SEED_AUDIO_BASE),
+    endpoint_id: z.string().regex(/^ep-[a-zA-Z0-9-]+$/).optional(),
+  }).strict(),
+  prompt: z.string().max(10000),
+  originalPrompt: z.string().max(10000),
+  params: TtsParamsSchema.extend({ service: z.literal('seed-audio'), seedAudio: SeedAudioParamsSchema }),
+  referenceIds: z.array(IdSchema).max(7),
+  audioInputs: z.array(SeedAudioInputSchema).max(6),
+}).strict()
+export type SeedAudioTaskSnapshot = z.infer<typeof SeedAudioTaskSnapshotSchema>
+export const TtsTaskSnapshotSchema = z.union([FishTtsTaskSnapshotSchema, SeedAudioTaskSnapshotSchema])
 export type TtsTaskSnapshot = z.infer<typeof TtsTaskSnapshotSchema>
 export type AnyTaskSnapshot = TaskSnapshot | TtsTaskSnapshot
-export function isTtsSnapshot(snapshot: AnyTaskSnapshot): snapshot is TtsTaskSnapshot { return snapshot.model.protocol === 'fish-tts' }
+export function isTtsSnapshot(snapshot: AnyTaskSnapshot): snapshot is TtsTaskSnapshot { return ['fish-tts', 'seed-audio'].includes(snapshot.model.protocol) }
+export function isSeedAudioSnapshot(snapshot: AnyTaskSnapshot): snapshot is SeedAudioTaskSnapshot { return snapshot.model.protocol === 'seed-audio' }
+export function isFishTtsSnapshot(snapshot: AnyTaskSnapshot): snapshot is FishTtsTaskSnapshot { return snapshot.model.protocol === 'fish-tts' }
 export function validateTtsText(text: string): void { if (!text.trim() || !text.replace(/\([^)]*\)/g, '').trim()) throw new Error('请输入要朗读的文字') }
-export function validateTtsReferences(params: TtsParams, references: readonly Pick<Asset, 'kind'>[], requireTranscript = true): void {
+export function validateTtsReferences(params: TtsParams, references: readonly (Pick<Asset, 'kind'> & Partial<Pick<Asset, 'id'>>)[], requireTranscript = true): void {
+  if (params.service === 'seed-audio') {
+    if (!params.seedAudio) throw new Error('请设置 Doubao 音频用途')
+    validateSeedAudioReferences(params.seedAudio, references.map((a) => ({ ...a, id: a.id ?? '' })), requireTranscript)
+    return
+  }
   if (references.length > 1) throw new Error('FishTTS 最多连接一份参考音频')
   if (references.some((asset) => asset.kind !== 'audio')) throw new Error('FishTTS 只能连接音频素材')
   if (!references.length && requireTranscript) throw new Error('请将一份参考音频连接到左侧输入端口；当前 FishTTS 不支持音色 ID')
@@ -337,11 +364,12 @@ export interface ModelsResponse { models: PublicModel[] }
 export interface ErrorResponse { error: string; code: string }
 
 /** Result selection changes the preview; edges bind a concrete immutable asset. */
-export function nodeResults(nodeId: string, tasks: readonly Pick<Task, 'nodeId' | 'resultIds'>[], assets: readonly Asset[]): Asset[] {
+export function nodeResults(nodeId: string, tasks: readonly (Pick<Task, 'nodeId' | 'resultIds'> & { audioService?: string; snapshot?: AnyTaskSnapshot })[], assets: readonly Asset[]): Asset[] {
   const latest = [...tasks].reverse().find((task) => task.nodeId === nodeId && task.resultIds.length > 0)
   if (!latest) return []
   const byId = new Map(assets.map((asset) => [asset.id, asset]))
-  return latest.resultIds.map((id) => byId.get(id)).filter((asset): asset is Asset => asset !== undefined)
+  const audio = !!latest.audioService || latest.snapshot?.model.kind === 'audio'
+  return latest.resultIds.map((id) => byId.get(id)).filter((asset): asset is Asset => asset !== undefined && (!audio || asset.kind === 'audio'))
 }
 export function latestTask<T extends Pick<Task, 'nodeId'>>(nodeId: string, tasks: readonly T[]): T | undefined {
   return [...tasks].reverse().find((task) => task.nodeId === nodeId)
@@ -414,6 +442,8 @@ export function validateGraph(graph: CanvasGraph, assets: readonly Asset[], task
       }), false)
     }
     if (!isGeneration(target.kind) || source.id === target.id) throw new Error('连线只能连接到其他生成节点')
+    if (source.kind === 'tts-generation' && asset.kind !== 'audio')
+      throw new Error('音频节点的输出端口只能引用音轨；配音视频请先放入画布')
     const fromSource = (!isGeneration(source.kind) && source.assetId === asset.id)
       || tasks.some((task) => task.nodeId === source.id && task.resultIds.includes(asset.id))
     if (!fromSource) throw new Error('引用的素材不属于上游节点')

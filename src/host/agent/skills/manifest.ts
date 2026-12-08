@@ -62,6 +62,7 @@ import seedance from './models/canvas-seedance-video-prompt/SKILL.md?raw'
 import minimax from './models/canvas-minimax-video-prompt/SKILL.md?raw'
 import wan from './models/canvas-wan-video-prompt/SKILL.md?raw'
 import kling from './models/canvas-kling-video-prompt/SKILL.md?raw'
+import seedAudio from './models/canvas-seed-audio-prompt/SKILL.md?raw'
 import gptWorkbook from './models/canvas-gpt-image-prompt/references/prompt-workbook.md?raw'
 import bananaWorkbook from './models/canvas-banana-image-prompt/references/prompt-workbook.md?raw'
 import seedreamWorkbook from './models/canvas-seedream-image-prompt/references/prompt-workbook.md?raw'
@@ -111,7 +112,7 @@ const RESOURCE_TEXTS: Record<string, Record<string, string>> = {
   'canvas-asset-generation-spec': { 'references/asset-image-spec-workbook.md': assetImageSpecWorkbook },
 }
 export const PACKAGED_SKILLS: ReadonlyMap<string, PackagedSkill> = new Map(
-  [c1, c2, c3, c4, m1, m2, m3, m4, m5, m6, s1, s2, s3, a1, a2, a3, d1, d2, d3, d4, au1, au2, au3, v1, v2, r1, r2, r3, e1, e2, gpt, banana, seedream, seedance, minimax, wan, kling].map((raw) => {
+  [c1, c2, c3, c4, m1, m2, m3, m4, m5, m6, s1, s2, s3, a1, a2, a3, d1, d2, d3, d4, au1, au2, au3, v1, v2, r1, r2, r3, e1, e2, gpt, banana, seedream, seedance, minimax, wan, kling, seedAudio].map((raw) => {
     const parsed = /^---\nname: ([a-z0-9-]+)\ndescription: ([^\n]+)\n---\n([\s\S]+)$/.exec(raw)
     if (!parsed) throw new Error('Invalid packaged Skill frontmatter')
     const [, name, description, content] = parsed

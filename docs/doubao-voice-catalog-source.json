@@ -1,0 +1,38 @@
+{
+  "source": "https://docs.volcengine.com/docs/doubao-voice/tone-list-3?lang=zh",
+  "retrievedAt": "2026-12-08",
+  "sourceHtmlSha256": "789eb9c2a13cbfd77a70da9c1780082c53640f51db4c812203897a97886bae9f",
+  "uniqueVoiceTypes": 601,
+  "duplicateNames": {
+    "zh_male_xudong_conversation_wvae_bigtts": [
+      "Daniel",
+      "快乐小东"
+    ],
+    "zh_male_M100_conversation_wvae_bigtts": [
+      "Lucas",
+      "悠悠君子"
+    ],
+    "multi_female_maomao_conversation_wvae_bigtts": [
+      "Diana",
+      "つき（月）"
+    ],
+    "multi_female_sophie_conversation_wvae_bigtts": [
+      "Sofía",
+      "さとみ（智美）"
+    ],
+    "multi_male_xudong_conversation_wvae_bigtts": [
+      "Daníel",
+      "まさお（正男）"
+    ]
+  },
+  "recordCount": 606,
+  "modelFamilies": {
+    "tts-2.0": 473,
+    "s2s-legacy": 25,
+    "tts-1.0": 108
+  },
+  "dataset": "src/host/doubaoVoiceDefaults.ts",
+  "datasetJsonSha256": "9e9d5d12c8b8e962748eb2c737e6ea16a8ef8271709ea062248a0812497213a7",
+  "extraction": "Official Markdown tables plus HTML tables with merged cells; exact names/voice_type pairs, no sample audio downloads.",
+  "seedAudioSelection": "tts-2.0 only, following the official Seed Audio speaker:// reference to the TTS 2.0 catalogue."
+}

@@ -10,6 +10,7 @@ import { harnessPrimitives } from './support/harnessPrimitives'
 import { NodeTitle } from '../src/client/NodeTitle'
 import { ModelPicker } from '../src/client/ModelPicker'
 import { GenerationParameters } from '../src/client/GenerationParameters'
+import { ParameterPopover } from '../src/client/ParameterPopover'
 import { MentionPromptEditor } from '../src/client/MentionPromptEditor'
 import { EmotionTextArea } from '../src/client/EmotionTextArea'
 import { GenerationSnapshotEditor } from '../src/client/GenerationSnapshotEditor'
@@ -24,7 +25,10 @@ let style: HTMLStyleElement
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   style = document.createElement('style')
-  style.textContent = readFileSync('src/client/styles.css', 'utf8')
+  const nativeCss = readFileSync('node_modules/@deepseek-ai/dsh-client-ui-primitives/lib/Menu.module.css', 'utf8')
+  const nativePortal = nativeCss.match(/\.portal\s*\{([^}]+)\}/)?.[1]
+  expect(nativePortal).toBeTruthy()
+  style.textContent = `[role="menu"]{${nativePortal}}\n${readFileSync('src/client/styles.css', 'utf8')}`
   document.head.append(style)
 })
 afterEach(() => {
@@ -47,6 +51,34 @@ const node: CanvasNode = {
   id: crypto.randomUUID(), kind: 'image-generation', title: '原节点名称', prompt: '',
   modelId: model.id, params: defaultParams(model), position: { x: 0, y: 0 }, assetId: null, selectedResultId: null,
 }
+
+it('keeps a native select portal inside its owning parameter popup through focus and selection', () => {
+  const changed = vi.fn()
+  function Parameters() {
+    const [value, setValue] = useState('wav')
+    return <ParameterPopover label="音频参数" summary="参数设置" resetKey="audio" disabled={false}>
+      <UiSelect label="音频格式" value={value} options={[{ value: 'wav', label: 'WAV' }, { value: 'mp3', label: 'MP3' }]}
+        onChange={(next) => { changed(next); setValue(next) }} />
+    </ParameterPopover>
+  }
+  const { host } = mount(<Parameters />, true, true)
+  act(() => host.querySelector<HTMLButtonElement>('.dc-params-trigger')!.click())
+  const popup = document.querySelector<HTMLElement>('[role="dialog"]')!
+  act(() => popup.querySelector<HTMLButtonElement>('.dc-ui-select-trigger')!.click())
+  const menu = document.querySelector<HTMLElement>('[role="menu"]')!
+  expect(popup.contains(menu)).toBe(false)
+  expect(Number(getComputedStyle(menu).zIndex)).toBeGreaterThan(Number(getComputedStyle(popup).zIndex))
+  expect(selection(menu)).toBe('none')
+  const item = menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')[1]
+  act(() => { popup.querySelector<HTMLButtonElement>('.dc-ui-select-trigger')!.focus(); item.focus() })
+  expect(document.querySelector('[role="dialog"]')).toBe(popup)
+  act(() => { item.dispatchEvent(new Event('pointerdown', { bubbles: true })); item.click() })
+  expect(changed).toHaveBeenCalledWith('mp3')
+  expect(document.querySelector('[role="dialog"]')).toBe(popup)
+  expect(popup.querySelector('.dc-ui-select-trigger')?.textContent).toContain('MP3')
+  act(() => document.body.dispatchEvent(new Event('pointerdown', { bubbles: true })))
+  expect(document.querySelector('[role="dialog"]')).toBeNull()
+})
 
 it('blocks all unmarked canvas text, including newly added descendants and native-control labels', () => {
   const { host } = mount(<article className="dc-node selected"><span>节点标题</span>
@@ -103,6 +135,7 @@ it.each([true, false])('scopes public Menu portals only when their caller belong
     const menu = document.querySelector('[role="menu"]')!
     expect(host.contains(menu)).toBe(false)
     expect(menu.classList.contains('dc-canvas-text-scope')).toBe(canvas)
+    expect(getComputedStyle(menu).zIndex).toBe('1100')
     expect(selection(menu.querySelector('button')!)).toBe(canvas ? 'none' : '')
     act(() => menu.querySelector<HTMLButtonElement>('button')!.click())
     expect(document.querySelector('[role="menu"]')).toBeNull()

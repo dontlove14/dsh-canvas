@@ -15,6 +15,8 @@ import type { ChatReference, ChatReferenceChoices, ChatReferenceBrowse } from '.
 import type { ImportMediaItem, MediaImportInput, MediaImportResult } from '../shared/mediaImports'
 import { StageCardSchema, type StageCard } from '../shared/creativeStage'
 import type { OperatorSession } from '../shared/canvasApi/contracts'
+import type { PublicSeedAudioSettings, SeedAudioSettingsInput, SeedVoiceRecord, SeedAudioResults } from '../shared/seedAudio'
+import type { DoubaoVoiceCatalog } from '../shared/doubaoVoiceCatalog'
 export { ApiError } from './resumableUploads'
 
 export class CanvasApi {
@@ -107,6 +109,20 @@ export class CanvasApi {
   ttsGenerate(canvas: string, nodeId: string, revision: number, requestId = crypto.randomUUID()): Promise<TaskSummary> { return this.request('tts-generate', { canvas }, this.json({ nodeId, revision, requestId })) }
   ttsSettings(): Promise<PublicTtsSettings> { return this.request('tts-settings', {}) }
   saveTtsSettings(input: TtsSettingsInput): Promise<PublicTtsSettings> { return this.request('tts-settings', {}, this.json(input)) }
+  seedAudioSettings(signal?: AbortSignal): Promise<PublicSeedAudioSettings> { return this.request('seed-audio-settings', {}, { signal }) }
+  saveSeedAudioSettings(input: SeedAudioSettingsInput): Promise<PublicSeedAudioSettings> { return this.request('seed-audio-settings', {}, this.json(input)) }
+  doubaoVoiceCatalog(signal?: AbortSignal): Promise<DoubaoVoiceCatalog> { return this.request('doubao-voice-catalog', {}, { signal }) }
+  saveDoubaoVoiceCatalog(input: DoubaoVoiceCatalog, signal?: AbortSignal): Promise<DoubaoVoiceCatalog> { return this.request('doubao-voice-catalog', {}, { ...this.json(input), signal }) }
+  seedVoices(canvas: string, signal?: AbortSignal): Promise<{ voices: SeedVoiceRecord[] }> { return this.request('seed-audio-voices', { canvas }, { signal }) }
+  registerSeedVoice(canvas: string, assetId: string, name: string, requestId: string, signal?: AbortSignal): Promise<SeedVoiceRecord> {
+    return this.request('seed-audio-voices', { canvas }, { ...this.json({ assetId, name, requestId }), signal })
+  }
+  refreshSeedVoice(canvas: string, id: string, signal?: AbortSignal): Promise<SeedVoiceRecord> { return this.request('seed-audio-voice-refresh', { canvas }, { ...this.json({ id }), signal }) }
+  uploadSeedSubtitle(canvas: string, text: string, requestId: string, signal?: AbortSignal): Promise<{ id: string; filename: string }> {
+    return this.request('seed-audio-subtitle', { canvas }, { ...this.json({ text, requestId }), signal })
+  }
+  seedAudioResults(canvas: string, taskId: string, signal?: AbortSignal): Promise<SeedAudioResults> { return this.request('seed-audio-results', { canvas, taskId }, { signal }) }
+  seedAudioFile(canvas: string, taskId: string, id: string): Promise<{ url: string; expiresAt: number }> { return this.request('seed-audio-file', { canvas, taskId, id }) }
   taskDetail(canvas: string, id: string, signal?: AbortSignal): Promise<TaskDetail> { return this.request('task', { canvas, id }, { signal }) }
   taskExchange(canvas: string, id: string, exchange: 'request' | 'response', signal?: AbortSignal): Promise<{ text: string }> {
     return this.request('task', { canvas, id, exchange }, { signal, cache: 'no-store' })

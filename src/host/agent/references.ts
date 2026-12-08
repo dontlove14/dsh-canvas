@@ -88,10 +88,12 @@ export function referencedNode(state: ReferenceState, input: CanvasNode, referen
   const ids = graph.edges.filter((edge) => edge.target === input.id).map((edge) => edge.assetId)
   const mentions = new Set(promptParts(input.prompt).flatMap((part) => part.kind === 'mention' ? [part.assetId] : []))
   if (input.kind === 'tts-generation' && isTtsParams(input.params)) {
-    if (checkPrompt && input.params.reference_id?.trim())
+    const seed = input.params.service === 'seed-audio'
+    if (checkPrompt && !seed && input.params.reference_id?.trim())
       throw new CanvasError('当前 FishTTS 不支持音色 ID，请使用一份参考音频及真实原文', 400, 'TTS_AUDIO_REQUIRED')
     // TTS reads the prompt aloud; media tokens belong to image/video prompts only.
-    if (mentions.size) throw new CanvasError('语音朗读文字不能包含素材 @ 标签，请将参考原文填写到 reference_text')
+    if (!seed && mentions.size) throw new CanvasError('语音朗读文字不能包含素材 @ 标签，请将参考原文填写到 reference_text')
+    if (seed && [...mentions].some((id) => !ids.includes(id))) throw new CanvasError('声音脚本引用的素材必须同次连接真实输入', 409, 'AGENT_REFERENCE_INVALID')
     validateTtsReferences(input.params, ids.map((id) => {
       const asset = state.assets.find((asset) => asset.id === id)
       if (!asset) throw new CanvasError('参考音频不可用')

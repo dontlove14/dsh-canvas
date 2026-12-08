@@ -13,6 +13,7 @@ export { UiPagination } from './UiPagination'
 // platform module loader and uses semantic HTML with the same token families.
 type HarnessUi = Pick<typeof Primitives, 'Button' | 'Input' | 'Checkbox' | 'SegmentedControl' | 'Menu' | 'Modal' | 'Tooltip'>
 const UiContext = createContext<HarnessUi | null>(null)
+export const UiPopupScope = createContext('')
 export function HarnessUiProvider({ components, children }: { components: HarnessUi; children: ReactNode }) {
   return <UiContext.Provider value={components}>{children}</UiContext.Provider>
 }
@@ -59,6 +60,7 @@ export function UiSelect({ value, options, onChange, label, disabled, className 
 }) {
   const ui = useContext(UiContext)
   const textScope = useCanvasTextSelectionScope()
+  const popupScope = useContext(UiPopupScope)
   const [open, setOpen] = useState(false)
   const selected = String(value ?? '')
   const text = options.find((option) => option.value === selected)?.label ?? placeholder
@@ -73,7 +75,7 @@ export function UiSelect({ value, options, onChange, label, disabled, className 
   </select>
   return <span className={`dc-ui-select ${className}`} data-dc-ui="native">
     <ui.Menu open={open && !disabled} portal autoFocus selectedId={selected} side={side}
-      className="dc-ui-select-anchor" listClassName={`dc-ui-popup ${textScope}`}
+      className="dc-ui-select-anchor" listClassName={`dc-ui-popup ${textScope} ${popupScope}`}
       anchor={<ui.Button type="button" variant="outline" size="sm" disabled={disabled}
         className="dc-ui-select-trigger" aria-label={`${label}：${text}`} aria-haspopup="menu" aria-expanded={open && !disabled}
         onClick={() => setOpen((current) => !current)}
@@ -112,6 +114,7 @@ export function UiActionMenu({ label, children = '⋯', items, disabled, side = 
 }) {
   const ui = useContext(UiContext)
   const textScope = useCanvasTextSelectionScope()
+  const popupScope = useContext(UiPopupScope)
   const [open, setOpen] = useState(false)
   const wrapper = useRef<HTMLSpanElement>(null)
   const getAnchorRect = useCallback(() => {
@@ -130,7 +133,7 @@ export function UiActionMenu({ label, children = '⋯', items, disabled, side = 
   const trigger = <UiButton variant={variant} aria-label={label} aria-haspopup="menu" aria-expanded={open && !disabled} disabled={disabled} onClick={() => setOpen((current) => !current)}>{children}</UiButton>
   if (ui) return <span ref={wrapper} data-dc-ui="native"><ui.Menu open={open && !disabled} anchor={trigger} items={items} portal autoFocus side={side} align="end"
     getAnchorRect={gap === 4 ? undefined : getAnchorRect}
-    listClassName={`dc-ui-popup ${textScope}`} onClose={() => setOpen(false)} onSelect={(id) => { setOpen(false); items.find((item) => item.id === id)?.onSelect() }} /></span>
+    listClassName={`dc-ui-popup ${textScope} ${popupScope}`} onClose={() => setOpen(false)} onSelect={(id) => { setOpen(false); items.find((item) => item.id === id)?.onSelect() }} /></span>
   return <span ref={wrapper} className="dc-ui-action-menu" style={{ '--dc-action-menu-gap': `${gap}px` } as CSSProperties} onKeyDown={(event) => {
     if (event.key === 'Escape') { event.stopPropagation(); setOpen(false); wrapper.current?.querySelector('button')?.focus() }
   }}>{trigger}{open && !disabled && <span role="menu" className={`dc-ui-action-list ${side}`}>

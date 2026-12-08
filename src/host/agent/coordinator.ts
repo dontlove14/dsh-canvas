@@ -17,13 +17,14 @@ import { AgentLedger } from './ledger'
 import { handoffSummary } from './handoff'
 import { AgentPresentation } from './presentation'
 import { CanvasChatReferences } from './chatReferences'
-import { AgentModelSelection, type PlanningModel } from './modelSelection'
+import { AgentModelSelection, audioModelEntry, type PlanningModel } from './modelSelection'
 import { CreativeProjects } from './creative'
 import { AgentCollaboration } from './collaboration'
 import { executionIntent, type ExecutionCommand } from '../../shared/execution'
 import { ExecutionScheduler, executionResources, resourceFingerprint, type Resources } from './executionScheduler'
 import { capabilities, taskSkills } from './capabilities'
 import { AgentVideoSound } from './videoSound'
+import { AgentAudioAuthorization } from './audioAuthorization'
 import { AgentHandoffStore } from './handoffStore'
 import { CreativeStages } from './stages'
 import { AgentWorkspace } from './workspace'
@@ -46,6 +47,7 @@ export class CanvasAgentCoordinator extends Service {
   readonly chatReferences: CanvasChatReferences
   readonly generationModels: AgentModelSelection
   readonly videoSound = new AgentVideoSound()
+  readonly audioAuthorization = new AgentAudioAuthorization()
   readonly creative: CreativeProjects
   readonly scenes: AgentScenes
   readonly handoffs: AgentHandoffStore
@@ -79,7 +81,12 @@ export class CanvasAgentCoordinator extends Service {
     ctx.effect(() => ctx.root.on('session/event', (session, event) => this.collaboration.observe(session.id, event)))
     ctx.effect(() => ctx.root.on('session/flush', () => this.collaboration.persist()))
     ctx.effect(() => ctx.root.on('subagent/start', (info) => this.collaboration.started(info.id, info.runId)))
-    this.generationModels = new AgentModelSelection(() => canvas.store.listModels())
+    this.generationModels = new AgentModelSelection(() => canvas.store.listModels(), () => {
+      const models = []
+      if (canvas.store.ttsSettings().has_api_key) models.push(audioModelEntry(canvas.store.ttsService().model, canvas.store.ttsSettings().revision))
+      if (canvas.store.seedAudio.settings().configured) models.push(audioModelEntry(canvas.store.seedAudio.service().model, canvas.store.seedAudio.settings().revision))
+      return models
+    })
     this.chatReferences = new CanvasChatReferences(ctx, this)
     this.presentation = new AgentPresentation(canvas.config.dataDir, (id) => this.control(id),
       (id) => this.operators?.isExternal(id) ? this.operators.running(id) : ctx.agents.get(id as SessionId)?.status === 'running',
@@ -158,6 +165,7 @@ export class CanvasAgentCoordinator extends Service {
     this.bindings.delete(agent.id); this.executions.delete(agent.id); this.reads.delete(agent.id)
     this.generationModels.clear(agent)
     this.videoSound.clear(agent)
+    this.audioAuthorization.clear(agent)
     this.scenes.clear(agent)
     this.routes.delete(agent.id)
     this.manualInputs.delete(agent.id)
@@ -404,7 +412,7 @@ export class CanvasAgentCoordinator extends Service {
         this.ledger.setControl({ ...other, sessionId: null, mode: 'manual', epoch: other.epoch + 1,
           updatedAt: Date.now(), reason: '主 Agent 切换画布' })
       if (switching) {
-        this.generationModels.clear(member.agent); this.videoSound.clear(member.agent); this.scenes.clear(member.agent)
+        this.generationModels.clear(member.agent); this.videoSound.clear(member.agent); this.audioAuthorization.clear(member.agent); this.scenes.clear(member.agent)
         for (const [id, child] of this.members) if (child.rootId === sessionId && id !== sessionId) {
           this.executions.delete(id); this.presentation.endExecutor(id)
           child.agent.cancel({ kind: 'user' })
@@ -431,6 +439,7 @@ export class CanvasAgentCoordinator extends Service {
       updatedAt: Date.now(), reason: GENERATION_HANDOFF_REASON }
     this.ledger.setControl(next)
     this.videoSound.clear(agent)
+    this.audioAuthorization.clear(agent)
     this.rememberManualInputs(agent); this.generationModels.suspend(agent); this.revoked.add(agent.id)
     this.ledger.setHandoff(control.canvasId, hash(graph), summary, graph)
     for (const member of this.members.values()) if (member.rootId === agent.id && member.agent !== agent) member.agent.cancel({ kind: 'user' })
@@ -448,7 +457,7 @@ export class CanvasAgentCoordinator extends Service {
     this.executionScheduler.changed()
     if (c.sessionId) {
       const main = this.members.get(c.sessionId)?.agent
-      if (main) { this.rememberManualInputs(main); this.generationModels.suspend(main); this.videoSound.clear(main) }
+      if (main) { this.rememberManualInputs(main); this.generationModels.suspend(main); this.videoSound.clear(main); this.audioAuthorization.clear(main) }
       this.revoked.add(c.sessionId)
       for (const member of this.members.values()) if (member.rootId === c.sessionId) member.agent.cancel({ kind: 'user' })
       for (const dispose of this.children.get(c.sessionId) ?? []) void dispose().catch(() => {})

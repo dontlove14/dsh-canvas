@@ -33,6 +33,7 @@ export const SeedanceFinalizeSchema = z.object({
 }).strict()
 export type SeedanceFinalize = z.infer<typeof SeedanceFinalizeSchema>
 export const TaskSummarySchema = TaskSchema.omit({ snapshot: true, error: true, providerTaskId: true }).extend({
+  audioService: z.enum(['fish', 'seed-audio']).optional(),
   requestId: z.string().uuid().optional(), seedanceDraft: SeedanceDraftInfoSchema.optional(),
   /** Derived from a real same-node image reference; not persisted in the graph. */
   cameraSourceAssetId: z.string().uuid().optional(),

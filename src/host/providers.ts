@@ -4,7 +4,8 @@ import { Readable } from 'node:stream'
 import { encode } from '@msgpack/msgpack'
 import { getGlobalDispatcher, type Dispatcher } from 'undici'
 import { CanvasError, detectMedia, type Output } from './store'
-import { FISH_TTS_MODEL, isTtsSnapshot, validateGeneration, validateTtsReferences, type Asset, type AnyTaskSnapshot, type TtsTaskSnapshot, type TaskSnapshot } from '../shared/contracts'
+import { FISH_TTS_MODEL, isTtsSnapshot, isFishTtsSnapshot, isSeedAudioSnapshot, validateGeneration, validateTtsReferences, type Asset, type AnyTaskSnapshot, type FishTtsTaskSnapshot, type SeedAudioTaskSnapshot, type TaskSnapshot } from '../shared/contracts'
+import { SEED_AUDIO_TIMEOUT_MS, validateSeedAudioMedia } from '../shared/seedAudio'
 import { isGptImage25, builtinDefinition, bananaSizePresets, providerFor, seedreamSizePresets, seedreamRequiresEndpoint, seedanceRequiresEndpoint, isMultimodalVideo } from '../shared/modelCatalog'
 import { receive } from './media/files'
 import { ReviewAssetIdSchema } from '../shared/seedanceReview'
@@ -15,13 +16,14 @@ import type { ProviderExchangeStep } from '../shared/taskDiagnostics'
 export class ProviderFailure extends Error {
   constructor(message: string, readonly definitive: boolean) { super(message) }
 }
-export interface ProviderResult { id?: string; status: 'queued' | 'generating' | 'completed' | 'failed'; progress?: number; outputs?: Output[]; error?: string; errorCode?: string; providerCreatedAt?: number }
+export interface ProviderResult { id?: string; status: 'queued' | 'generating' | 'completed' | 'failed'; progress?: number; outputs?: Output[]; error?: string; errorCode?: string; providerCreatedAt?: number; usageMs?: number; responseId?: string; missingOutputs?: string[] }
 export const DEFAULT_IMAGE_REQUEST_TIMEOUT_MS = 600000
 export interface ProviderOptions { requestTimeoutMs: number; imageRequestTimeoutMs?: number; maxMediaBytes: number; maxReferenceBytes: number }
 export interface MediaReader extends ProviderExchangeWriter {
   readMedia(id: string, limit: number, taskId?: string): Promise<Buffer>; stagePath(name: string): string
-  inspectReference?(taskId: string, assetId: string, signal: AbortSignal, protocol?: string): Promise<Asset>
+  inspectReference?(taskId: string, assetId: string, signal: AbortSignal, protocol?: string): Promise<Asset & { frameRate?: number }>
   modelReferenceUrl?(taskId: string, assetId: string): Promise<string>
+  seedAudioReferences?(taskId: string, snapshot: SeedAudioTaskSnapshot, duration?: number): Promise<string | undefined>
 }
 interface VideoReference { asset: Asset; url: string; approvedAsset?: boolean }
 type PreparedReferences = Map<string, Buffer> | Map<string, VideoReference>
@@ -95,7 +97,19 @@ export class Providers {
       validateGeneration(snapshot, [])
       return new Map<string, VideoReference>()
     }
-    if (isTtsSnapshot(snapshot)) {
+    if (isSeedAudioSnapshot(snapshot)) {
+      const references = new Map<string, VideoReference>()
+      if (snapshot.referenceIds.length && (!taskId || !this.store.inspectReference || !this.store.modelReferenceUrl))
+        throw new ProviderFailure('音频参考素材需要已接受的任务及对象存储', true)
+      for (const id of snapshot.referenceIds) {
+        const asset = await this.store.inspectReference!(taskId!, id, this.signal, snapshot.params.seedAudio.purpose === 'separate' ? 'seed-audio-separate' : 'seed-audio')
+        references.set(id, { asset, url: '' })
+      }
+      validateSeedAudioMedia(snapshot.params.seedAudio, [...references.values()].map((v) => v.asset))
+      for (const [id, ref] of references) ref.url = await this.store.modelReferenceUrl!(taskId!, id)
+      return references
+    }
+    if (isFishTtsSnapshot(snapshot)) {
       validateTtsReferences(snapshot.params, snapshot.referenceIds.map(() => ({ kind: 'audio' })))
       const references = new Map<string, Buffer>()
       for (const id of snapshot.referenceIds) {
@@ -137,7 +151,8 @@ export class Providers {
     return references
   }
   async submit(snapshot: AnyTaskSnapshot, key: string, prepared?: PreparedReferences): Promise<ProviderResult> {
-    if (isTtsSnapshot(snapshot)) return this.submitTts(snapshot, key, (prepared ?? await this.prepare(snapshot)) as Map<string, Buffer>)
+    if (isSeedAudioSnapshot(snapshot)) return this.submitSeedAudio(snapshot, key, (prepared ?? await this.prepare(snapshot)) as Map<string, VideoReference>)
+    if (isFishTtsSnapshot(snapshot)) return this.submitTts(snapshot, key, (prepared ?? await this.prepare(snapshot)) as Map<string, Buffer>)
     const input = prepared ?? await this.prepare(snapshot)
     if (snapshot.model.protocol === 'seedance-video') return this.submitSeedance(snapshot, key, input as Map<string, VideoReference>)
     if (snapshot.model.protocol === 'wan-video') return this.submitWan(snapshot, key, input as Map<string, VideoReference>)
@@ -534,7 +549,79 @@ export class Providers {
     if (!outputs.length) throw new ProviderFailure('Nano Banana 返回的 Base64 图片无效、超限或格式不一致，提交结果需要确认', false)
     return { status: 'completed', outputs }
   }
-  private async submitTts(snapshot: TtsTaskSnapshot, key: string, references: Map<string, Buffer>): Promise<ProviderResult> {
+  private async submitSeedAudio(snapshot: SeedAudioTaskSnapshot, key: string, references: Map<string, VideoReference>): Promise<ProviderResult> {
+    const params = snapshot.params.seedAudio
+    const content: Record<string, unknown>[] = []
+    if (params.purpose !== 'dub') content.push({ type: 'text', text: snapshot.prompt })
+    for (const input of snapshot.audioInputs) {
+      const url = input.voiceUrl ?? (input.assetId ? references.get(input.assetId)?.url : undefined)
+      if (!url) throw new ProviderFailure('声音输入尚未准备', true)
+      content.push({ type: 'audio_url', audio_url: { url }, role: params.purpose === 'separate' ? 'separate_audio' : 'reference_audio' })
+    }
+    for (const ref of references.values()) if (ref.asset.kind !== 'audio')
+      content.push({ type: `${ref.asset.kind}_url`, [`${ref.asset.kind}_url`]: { url: ref.url },
+        role: ref.asset.kind === 'video' ? params.purpose === 'dub' ? 'dubbing_video' : 'reference_video' : 'reference_image' })
+    const include: string[] = params.purpose === 'separate' ? [] : [
+      ...(params.video ? ['video_url'] : []),
+      ...(params.purpose === 'dub' && params.dubbingMode === 'subtitle' ? [] : params.subtitles.map((v) => `subtitles.${v}`)),
+      ...(params.purpose === 'dub' && params.dubbingMode !== 'subtitle' ? params.sourceSubtitles.map((v) => `subtitles_source.${v}`) : []),
+    ]
+    const subtitleUrl = this.trace && this.store.seedAudioReferences
+      ? await this.store.seedAudioReferences(this.trace.taskId, snapshot, [...references.values()].find((v) => v.asset.kind === 'video')?.asset.duration)
+      : undefined
+    if (params.purpose === 'dub' && params.dubbingMode === 'subtitle' && !subtitleUrl) throw new ProviderFailure('目标语言字幕未准备', true)
+    const payload = {
+      model: snapshot.model.endpoint_id ?? snapshot.model.model_id, content, output_format: params.format,
+      audio_config: { sample_rate: params.sampleRate, ...(params.purpose === 'dub' || params.purpose === 'separate' ? {} : {
+        speech_rate: params.speechRate, loudness_rate: params.loudnessRate, pitch_rate: params.pitchRate }) },
+      ...(include.length ? { include } : {}),
+      ...(params.purpose === 'dub' ? { dubbing_config: { target_language: params.targetLanguage, dialogue_enhancement: params.enhancement,
+        ...(subtitleUrl ? { custom_subtitle: { format: 'srt', url: subtitleUrl } } : params.glossaries.length ? { glossaries: params.glossaries } : {}) } } : {}),
+    }
+    const dispatcher = getGlobalDispatcher().compose((dispatch) => (options, handler) =>
+      dispatch({ ...options, headersTimeout: SEED_AUDIO_TIMEOUT_MS, bodyTimeout: SEED_AUDIO_TIMEOUT_MS }, handler))
+    const body = await this.request(endpoint(snapshot.model.api_base, 'contents/generations'), key,
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload), dispatcher }, 'bearer', SEED_AUDIO_TIMEOUT_MS)
+    const result = body.content
+    if (!result || !Array.isArray(result.audios) || !result.audios.length || result.audios.length > (params.purpose === 'separate' ? 6 : 1))
+      throw new ProviderFailure('Doubao 返回的音频成果清单无效；不会重新提交', false)
+    const validUrl = (url: unknown): string => {
+      if (typeof url !== 'string') throw new ProviderFailure('Doubao 结果缺少下载地址', false)
+      const parsed = new URL(url)
+      if (parsed.protocol !== 'https:' || parsed.username || parsed.password) throw new ProviderFailure('Doubao 结果地址无效', false)
+      return url
+    }
+    const extension = params.format === 'ogg_opus' ? 'ogg' : params.format
+    const outputs: Output[] = result.audios.map((audio: Record<string, unknown>, i: number) => ({
+      id: randomUUID(), kind: 'audio', mime: params.format === 'mp3' ? 'audio/mpeg' : params.format === 'ogg_opus' ? 'audio/ogg' : 'audio/wav',
+      filename: `seed-audio-${i + 1}.${extension}`, url: validUrl(audio.url),
+      ...(typeof audio.description === 'string' ? { description: audio.description.slice(0, 2000) } : {}),
+      ...(typeof audio.type === 'string' ? { trackType: audio.type.slice(0, 40) } : {}),
+    }))
+    if (result.video_url) {
+      const original = [...references.values()].find((v) => v.asset.kind === 'video')
+      outputs.push({ id: randomUUID(), kind: 'video', mime: original?.asset.mime ?? 'video/mp4',
+        filename: original?.asset.mime === 'video/quicktime' ? 'seed-dubbed.mov' : 'seed-dubbed.mp4', url: validUrl(result.video_url) })
+    }
+    for (const field of ['subtitles', 'subtitles_source'] as const) {
+      if (!include.some((value) => value.startsWith(`${field}.`))) continue
+      if (result[field] !== undefined && !Array.isArray(result[field])) throw new ProviderFailure('字幕成果清单无效', false)
+      for (const subtitle of result[field] ?? []) {
+        if (!subtitle || !include.includes(`${field}.${subtitle.format}`)) continue
+        if (!['srt', 'jsonl'].includes(subtitle.format)) throw new ProviderFailure('字幕格式无效', false)
+        outputs.push({ id: randomUUID(), kind: 'subtitle', mime: 'text/plain', filename: `${field}.${subtitle.format}`,
+          url: validUrl(subtitle.url), subtitleRole: field === 'subtitles' ? 'generated' : 'source' })
+      }
+    }
+    const missingOutputs = include.filter((value) => value === 'video_url' ? !outputs.some((o) => o.kind === 'video')
+      : !outputs.some((o) => o.kind === 'subtitle' && o.filename === value))
+    if (params.purpose === 'separate' && outputs.filter((o) => o.kind === 'audio').length !== params.tracks.filter((v) => v.trim()).length)
+      missingOutputs.push('目标音轨数量与实际回执不一致')
+    return { status: 'completed', outputs, responseId: typeof body.id === 'string' ? body.id : undefined,
+      usageMs: typeof body.usage?.duration_ms === 'number' ? body.usage.duration_ms : undefined,
+      ...(missingOutputs.length ? { missingOutputs } : {}) }
+  }
+  private async submitTts(snapshot: FishTtsTaskSnapshot, key: string, references: Map<string, Buffer>): Promise<ProviderResult> {
     const signal = AbortSignal.any([this.signal, AbortSignal.timeout(this.options.requestTimeoutMs)])
     const { reference_text, speed, volume } = snapshot.params
     validateTtsReferences(snapshot.params, snapshot.referenceIds.map(() => ({ kind: 'audio' })))
@@ -559,7 +646,7 @@ export class Providers {
     return { status: 'completed', outputs: [{ id, stageFile, mime: media.mime, filename: 'fish-tts.mp3' }] }
   }
   async poll(snapshot: AnyTaskSnapshot, key: string, id: string): Promise<ProviderResult> {
-    if (isTtsSnapshot(snapshot)) throw new ProviderFailure('FishTTS 没有可恢复查询的外部任务 ID', true)
+    if (isTtsSnapshot(snapshot)) throw new ProviderFailure('该同步音频接口没有可恢复查询的外部任务 ID', true)
     if (snapshot.model.protocol === 'kling-video') {
       if (!builtinDefinition(snapshot.model) || !key || snapshot.model.endpoint_id) throw new ProviderFailure('Kling 提供商配置无效', true)
       const official = providerFor(snapshot.model)?.id === 'klingai'

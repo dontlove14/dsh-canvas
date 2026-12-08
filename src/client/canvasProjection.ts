@@ -35,7 +35,7 @@ export function createCanvasProjection() {
           const oldCard = oldCards.get(task.id)
           const results = shareItems(oldCard?.results, task.resultIds.flatMap((id) => {
             const asset = assetById.get(id)
-            return asset ? [asset] : []
+            return asset && (!task.audioService || asset.kind === 'audio') ? [asset] : []
           }))
           return oldCard?.task === task && oldCard.results === results ? oldCard : { task, results }
         }))

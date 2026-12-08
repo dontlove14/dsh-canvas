@@ -1,6 +1,7 @@
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { randomUUID } from 'node:crypto'
-import { isTtsParams, type CanvasNode, type PublicModel } from '../../shared/contracts'
+import { isTtsParams, type CanvasNode, type PublicModel, type TtsTaskSnapshot } from '../../shared/contracts'
+import { SEED_AUDIO_PURPOSES } from '../../shared/seedAudio'
 import { builtinDefinition, modelConfigured, providerFor, modelPromptFamily } from '../../shared/modelCatalog'
 import { CanvasError } from '../store'
 import { hash } from '../persistence/database'
@@ -8,7 +9,20 @@ import { videoReferenceLimits, videoReferenceDurations } from '../../shared/vide
 import { KLING_IMAGE_ROLES, KLING_VIDEO_ROLES } from '../../shared/kling'
 import { imageAspectRatio, imageSizes, imageModelSupports, imageRequirements, type ImagePurpose } from '../../shared/imageAssets'
 
-export type GenerationModelKind = 'image' | 'video'
+export type GenerationModelKind = 'image' | 'video' | 'audio'
+export interface AudioModelEntry {
+  id: string; kind: 'audio'; name: string; model_id: string; protocol: 'fish-tts' | 'seed-audio'; api_base: string; endpoint_id?: string
+  configRevision: number; service: 'fish' | 'seed-audio'; provider: string; providerName: string
+  promptFamily: 'fish-audio' | 'seed-audio'
+  purposes: Array<{ value: string; label: string }>; maxAudioReferences: number; maxTracks: number
+}
+export function audioModelEntry(model: TtsTaskSnapshot['model'], configRevision: number): AudioModelEntry {
+  const seed = model.protocol === 'seed-audio'
+  return { ...model, configRevision, service: seed ? 'seed-audio' : 'fish', provider: seed ? 'bytedance' : 'modellink',
+    providerName: seed ? 'ByteDance / 火山方舟' : 'Model Link', promptFamily: seed ? 'seed-audio' : 'fish-audio',
+    purposes: seed ? SEED_AUDIO_PURPOSES.map(({ value, label }) => ({ value, label })) : [{ value: 'speech', label: '单人配音' }],
+    maxAudioReferences: seed ? 6 : 1, maxTracks: seed ? 6 : 1 }
+}
 export interface GenerationModelChoice {
   modelId: string
   kind: GenerationModelKind
@@ -27,11 +41,15 @@ const identity = (model: PublicModel) => hash({
   capabilities: model.capabilities, promptFamily: modelPromptFamily(model),
   ...(model.kind === 'video' ? { references: videoReferenceLimits(model), durations: videoReferenceDurations(model) } : {}),
 })
-export interface PlanningModel {
-  kind: GenerationModelKind; modelId: string; approvalId: string; fingerprint: string
+export interface VisualPlanningModel {
+  kind: 'image' | 'video'; modelId: string; approvalId: string; fingerprint: string
   model: ReturnType<typeof catalogEntry>
   imageRequirements?: ReturnType<typeof imageRequirements>
 }
+export type PlanningModel = VisualPlanningModel | { kind: 'audio'; modelId: string; approvalId: string; fingerprint: string; model: AudioModelEntry }
+const audioChoice = (model: AudioModelEntry): GenerationModelChoice => ({
+  modelId: model.id, kind: 'audio', name: model.name, model: model.model_id, provider: model.provider, providerName: model.providerName,
+})
 export const choiceFor = (model: Pick<PublicModel, 'id' | 'kind' | 'name' | 'model_id' | 'api_base'>): GenerationModelChoice => ({
   modelId: model.id, kind: model.kind as GenerationModelKind, name: model.name, model: model.model_id,
   provider: providerFor(model)!.id, providerName: providerFor(model)!.label,
@@ -42,18 +60,24 @@ export class AgentModelSelection {
   private approved = new WeakMap<Agent, Map<GenerationModelKind, { model: GenerationModelChoice; identity: string; approvalId: string; imagePurposes: ImagePurpose[] }>>()
   private pending = new WeakMap<Agent, Map<GenerationModelKind, symbol>>()
   private imageUses = new WeakMap<Agent, Map<string, ImagePurpose>>()
-  constructor(private readonly listModels: () => PublicModel[]) {}
+  constructor(private readonly listModels: () => PublicModel[], private readonly listAudio: () => AudioModelEntry[] = () => []) {}
+  audioModels() { return this.listAudio() }
   models(kind?: GenerationModelKind, purposes: readonly ImagePurpose[] = []) {
     return this.listModels().filter((model) => (!kind || model.kind === kind) &&
       !!builtinDefinition(model) && model.configurable !== false && !!providerFor(model) && modelConfigured(model) &&
       imageModelSupports(model, purposes))
   }
   catalog() {
-    return this.models().map(catalogEntry)
+    return [...this.models().map(catalogEntry), ...this.audioModels()]
   }
   current(agent: Agent, kind: GenerationModelKind) {
     const selected = this.approved.get(agent)?.get(kind)
     if (!selected) return null
+    if (kind === 'audio') {
+      const model = this.audioModels().find((m) => m.id === selected.model.modelId)
+      if (!model || hash(model) !== selected.identity) { this.approved.get(agent)?.delete(kind); return null }
+      return selected.model
+    }
     const model = this.models(kind).find((model) => model.id === selected.model.modelId)
     if (!model || identity(model) !== selected.identity) {
       this.approved.get(agent)?.delete(kind)
@@ -61,10 +85,14 @@ export class AgentModelSelection {
     }
     return selected.model
   }
-  selections(agent: Agent) { return { image: this.current(agent, 'image'), video: this.current(agent, 'video') } }
+  selections(agent: Agent) { return { image: this.current(agent, 'image'), video: this.current(agent, 'video'), audio: this.current(agent, 'audio') } }
   pin(agent: Agent, kind: GenerationModelKind, purposes: ImagePurpose[] = []): PlanningModel {
     const choice = this.current(agent, kind)
-    if (!choice) throw new CanvasError(`请先用 canvas_select_model 让用户选择${kind === 'video' ? '视频' : '图片'}模型，再委派正式分镜或生成提示词`, 409, 'AGENT_MODEL_SELECTION_REQUIRED')
+    if (!choice) throw new CanvasError(`请先用 canvas_select_model 让用户选择${kind === 'audio' ? '音频' : kind === 'video' ? '视频' : '图片'}模型，再委派正式生成规格`, 409, 'AGENT_MODEL_SELECTION_REQUIRED')
+    if (kind === 'audio') {
+      const approved = this.approved.get(agent)!.get(kind)!, model = this.requireAudio(agent, choice.modelId)
+      return { kind, modelId: model.id, approvalId: approved.approvalId, fingerprint: hash(model), model }
+    }
     const approved = this.approved.get(agent)!.get(kind)!, model = this.require(agent, kind, choice.modelId)
     if (purposes.length && (!imageModelSupports(model, purposes) || purposes.some((purpose) => !approved.imagePurposes.includes(purpose))))
       throw new CanvasError('请先用 canvas_select_model 携带本批 imagePurposes，选择支持对应比例的图片模型', 409, 'AGENT_IMAGE_MODEL_REQUIRED')
@@ -84,6 +112,7 @@ export class AgentModelSelection {
   suspend(agent: Agent) { this.pending.delete(agent) }
   reuse(agent: Agent, kind: GenerationModelKind, purposes: ImagePurpose[] = []) {
     const choice = this.current(agent, kind)
+    if (kind === 'audio') return choice
     if (!choice || !imageModelSupports(this.require(agent, kind, choice.modelId), purposes)) return null
     const selected = this.approved.get(agent)!.get(kind)!
     if (hash(selected.imagePurposes) !== hash([...new Set(purposes)].sort())) {
@@ -143,6 +172,21 @@ export class AgentModelSelection {
     approved.set(kind, selected); this.approved.set(agent, approved)
     this.pending.get(agent)?.delete(kind)
     return selected.model
+  }
+  confirmAudio(agent: Agent, token: symbol, offered: AudioModelEntry) {
+    const model = this.audioModels().find((m) => m.id === offered.id)
+    if (this.pending.get(agent)?.get('audio') !== token || !model || hash(model) !== hash(offered))
+      throw new CanvasError('选择期间音频账户或控制状态已变化，请重新询问用户', 409, 'AGENT_MODEL_SELECTION_STALE')
+    const selected = { model: audioChoice(model), identity: hash(model), approvalId: randomUUID(), imagePurposes: [] }
+    const approved = this.approved.get(agent) ?? new Map()
+    approved.set('audio', selected); this.approved.set(agent, approved); this.pending.get(agent)?.delete('audio')
+    return selected.model
+  }
+  requireAudio(agent: Agent, modelId: string) {
+    const model = this.audioModels().find((m) => m.id === modelId)
+    if (!model) throw new CanvasError('音频服务未配置或已变化', 409, 'AGENT_MODEL_NOT_AVAILABLE')
+    if (this.current(agent, 'audio')?.modelId !== modelId) throw new CanvasError('请先用 canvas_select_model 确认音频模型', 409, 'AGENT_MODEL_SELECTION_REQUIRED')
+    return model
   }
   require(agent: Agent, kind: GenerationModelKind, modelId: string | null) {
     const model = this.models(kind).find((model) => model.id === modelId)

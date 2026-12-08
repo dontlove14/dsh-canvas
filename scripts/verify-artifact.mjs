@@ -85,9 +85,10 @@ if (process.argv[2] === 'record') {
     const agent = { id: 'offline-skills', ctx: skillCtx, session: { snapshotEvents: () => [] } }
     const familyMethods = { 'canvas-gpt-image-prompt': ['image', 'gpt-image'], 'canvas-banana-image-prompt': ['image', 'banana'],
       'canvas-seedream-image-prompt': ['image', 'seedream'], 'canvas-seedance-video-prompt': ['video', 'seedance'],
-      'canvas-minimax-video-prompt': ['video', 'minimax'], 'canvas-wan-video-prompt': ['video', 'wan'], 'canvas-kling-video-prompt': ['video', 'kling'] }
+      'canvas-minimax-video-prompt': ['video', 'minimax'], 'canvas-wan-video-prompt': ['video', 'wan'], 'canvas-kling-video-prompt': ['video', 'kling'],
+      'canvas-tts-specification': ['audio', 'fish-audio'], 'canvas-seed-audio-prompt': ['audio', 'seed-audio'] }
     let planningModels = []
-    const generationModels = { selections: () => Object.fromEntries(['image', 'video'].map((kind) =>
+    const generationModels = { selections: () => Object.fromEntries(['image', 'video', 'audio'].map((kind) =>
       [kind, planningModels.find((plan) => plan.kind === kind) ? { modelId: `offline-${kind}` } : null])),
     pin: (_agent, kind) => planningModels.find((plan) => plan.kind === kind) }
     const coordinator = { member: () => ({ role: 'shots', rootId: 'offline-root' }), session: () => ({ canvas: null }),
@@ -131,9 +132,15 @@ if (process.argv[2] === 'record') {
           checkedReferences++
           checkedResources.add(`${skill.name}/${path}`)
         }
+        if (available.skills.some((skill) => skill.name === 'canvas-seed-audio-prompt')) {
+          planningModels = [{ kind: 'audio', modelId: 'offline-audio', approvalId: 'offline',
+            fingerprint: 'canvas-seed-audio-prompt', model: { promptFamily: 'seed-audio' } }]
+          const loaded = await methods.load(reader, 'canvas-seed-audio-prompt', signal)
+          assert.equal(loaded.metadata.sha256, agentSkills.skills.find((skill) => skill.name === 'canvas-seed-audio-prompt').sha256)
+        }
       } finally { await roleScope.dispose() }
     }
-    assert.equal(checkedReferences, 64, 'All seven enabled roles must load their allowed private, shared and matching model references from the compiled package')
+    assert.equal(checkedReferences, 65, 'All seven enabled roles must load their allowed private, shared and matching model references from the compiled package')
     assert.equal(checkedResources.size, 32, 'All 32 reviewed resource identities must be verified')
   } finally { await skillScope.dispose() }
   const dataDir = await mkdtemp(join(checkDir, 'runtime-'))
@@ -195,7 +202,23 @@ if (process.argv[2] === 'record') {
     const { id } = await configuredCreate.json()
     const graph = await routes.get('/api/canvas/v2/graph').fetch(new Request(`http://localhost/api/canvas/v2/graph?canvas=${id}`))
     assert.equal(graph.status, 200); assert.equal((await graph.json()).graphRevision, 0)
-    assert.equal(routes.size, 50)
+    assert.equal(routes.size, 57)
+    const voiceCatalogRoute = routes.get('/api/canvas/v2/doubao-voice-catalog')
+    const voiceCatalogResponse = await voiceCatalogRoute.fetch(new Request('http://localhost/api/canvas/v2/doubao-voice-catalog'))
+    assert.equal(voiceCatalogResponse.status, 200)
+    const voiceCatalog = await voiceCatalogResponse.json()
+    assert.equal(voiceCatalog.voices.length, 606)
+    assert.equal(new Set(voiceCatalog.voices.map((v) => v.voiceType)).size, 601)
+    assert.equal(voiceCatalog.voices.filter((v) => v.modelFamily === 'tts-2.0').length, 473)
+    const manualVoice = { id: randomUUID(), name: '手动测试音色', voiceType: 'manual_fixture_voice', modelFamily: 'tts-2.0' }
+    const saveVoices = await voiceCatalogRoute.fetch(new Request('http://localhost/api/canvas/v2/doubao-voice-catalog', {
+      method: 'POST', body: JSON.stringify({ ...voiceCatalog, voices: [...voiceCatalog.voices, manualVoice] }),
+    }))
+    assert.equal(saveVoices.status, 200)
+    assert.equal((await saveVoices.json()).revision, 1)
+    assert.equal((await voiceCatalogRoute.fetch(new Request('http://localhost/api/canvas/v2/doubao-voice-catalog', {
+      method: 'POST', body: JSON.stringify(voiceCatalog),
+    }))).status, 409)
     const operatorSession = await (await routes.get('/api/canvas/v2/operator-session').fetch(new Request('http://localhost/api/canvas/v2/operator-session?sessionId=offline'))).json()
     assert.equal(operatorSession.eligible, false)
     assert.deepEqual(operatorSession.approvals, [])

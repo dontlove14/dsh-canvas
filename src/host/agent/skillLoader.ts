@@ -78,7 +78,7 @@ export class CanvasSkills {
   private plans(agent: Agent) {
     if (this.role !== 'main') return this.coordinator.binding(agent).planningModels ?? []
     const root = this.coordinator.rootAgent(agent), selections = this.coordinator.generationModels.selections(root)
-    return (['image', 'video'] as const).flatMap((kind) => selections[kind] ? [this.coordinator.generationModels.pin(root, kind)] : [])
+    return (['image', 'video', 'audio'] as const).flatMap((kind) => selections[kind] ? [this.coordinator.generationModels.pin(root, kind)] : [])
   }
   context(agent: Agent) {
     const state = this.state(agent)

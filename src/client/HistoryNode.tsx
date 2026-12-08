@@ -20,6 +20,7 @@ import { SeedanceDraftControls, SeedanceFinalizeButton } from './SeedanceDraftCo
 import { ResultToolbar } from './ResultToolbar'
 import { ActionIcon } from './ResourceNode'
 import { MultiangleButton } from './MultiangleControls'
+import { AudioActions } from './AudioActions'
 
 export const HistoryNode = memo(function HistoryNode({ node, cards, connectedAssets, selected, expanded, api, workspace, playing,
   onPlay, onStop, onRename, onExpand, onOpen, onSize, onInspect, inspection, dimensions, onDimensions, sourceAsset }: {
@@ -95,18 +96,23 @@ export const HistoryNode = memo(function HistoryNode({ node, cards, connectedAss
                   <span title={asset.filename}>{asset.filename}</span><ReviewBadges assetId={asset.id} />
                 </div>}
                 <SeedanceDraftControls task={card.task} asset={asset} />
-                {audio ? actionsVisible && <div className="dc-group-actions nodrag nopan nowheel" onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()}>
+                {audio ? <><ResultToolbar nodeId={node.id} assetId={asset.id} visible={actionsVisible && (!expanded || !inspection && index === 0 && resultIndex === 0 || inspection?.identity === submissionIdentity(card.task) && (inspection.assetId === asset.id || !inspection.assetId && resultIndex === 0))}
+                    anchor={expanded ? historyEditorAnchor(node, cards, submissionIdentity(card.task), asset.id, displayDimensions) : undefined}>
+                    <AudioActions nodeId={node.id} asset={asset} />
+                  </ResultToolbar>
+                  {actionsVisible && <div className="dc-group-actions nodrag nopan nowheel" onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()}>
                     <ReviewButton asset={asset} />
                     <UiButton title="下载原文件" aria-label="下载原文件" onClick={() => {
                       const link = document.createElement('a'); link.href = api.media(workspace, asset.id, true); link.download = asset.filename; link.click()
-                    }}>↓</UiButton>
+                    }}><ActionIcon action="download" /></UiButton>
                     {!expanded && <UiButton title="展开提交记录" aria-label={`展开 ${cards.length} 次提交`} onClick={() => onExpand(node.id)}><ExpandGlyph /><span>{cards.length}</span></UiButton>}
-                    {expanded && index === shown.length - 1 && resultIndex === 0 && <UiButton onClick={() => onExpand(node.id)}><ExpandGlyph collapse />收起</UiButton>}
-                  </div> : <ResultToolbar nodeId={node.id} assetId={asset.id}
+                    {expanded && index === shown.length - 1 && resultIndex === 0 && <UiButton title="收起" aria-label="收起" onClick={() => onExpand(node.id)}><ExpandGlyph collapse />收起</UiButton>}
+                  </div>}</> : <ResultToolbar nodeId={node.id} assetId={asset.id}
                     visible={actionsVisible && (!expanded || inspection?.identity === submissionIdentity(card.task)
                       && (inspection.assetId === asset.id || !inspection.assetId && resultIndex === 0))}
                     anchor={expanded ? historyEditorAnchor(node, cards, submissionIdentity(card.task), asset.id, displayDimensions) : undefined}>
                     <SeedanceFinalizeButton task={card.task} asset={asset} />
+                    <AudioActions nodeId={node.id} asset={asset} />
                     <MultiangleButton nodeId={node.id} asset={asset}
                       anchor={expanded ? historyEditorAnchor(node, cards, submissionIdentity(card.task), asset.id, displayDimensions) : undefined} />
                     <ReviewButton asset={asset} />

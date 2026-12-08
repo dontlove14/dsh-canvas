@@ -14,6 +14,7 @@ export const creativeUpdate = (command: Extract<NodeCommand, { tool: 'canvas_upd
   ['prompt', 'params', 'modelId'].some((key) => Object.hasOwn(command.input.patch, key)) ||
   ['references', 'referenceExclusions', 'sceneRef', 'propRef', 'imagePurpose'].some((key) => Object.hasOwn(command.input, key))
 export interface NodePolicy {
+  audio?: (node: CanvasNode) => void
   model: (kind: 'image' | 'video', id?: string | null) => PublicModel
   image: (node: CanvasNode, model?: PublicModel, references?: readonly { kind: string }[]) => void
   sound: (node: CanvasNode, model?: PublicModel) => CanvasNode
@@ -46,6 +47,7 @@ export function prepareCanvasNode(state: NodeState, command: NodeCommand, models
     if (patch.modelId && patch.params === undefined && (node.modelId !== current!.modelId || !node.params)) node.params = defaultParams(model!)
   }
   if (creative) policy?.image(node, model)
+  if (creative) policy?.audio?.(node)
   if (create || Object.hasOwn((command as Extract<NodeCommand, { tool: 'canvas_update_node' }>).input.patch, 'params') ||
     Object.hasOwn((command as Extract<NodeCommand, { tool: 'canvas_update_node' }>).input.patch, 'modelId')) node = policy?.sound(node, model) ?? node
   const edit = referencedNode(state, node, input.references, models, edgeId, creative, input.referenceExclusions)

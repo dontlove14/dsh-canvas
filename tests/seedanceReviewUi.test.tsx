@@ -238,7 +238,7 @@ it('cancels a late secret preview when leaving the new settings tab', async () =
   vi.spyOn(api, 'ttsSettings').mockResolvedValue({ endpoint: '', revision: 0, configured: false, has_api_key: false, api_key_mask: '' })
   const { host } = await mount(<CanvasSettings api={api} initialTab="review" />)
   act(() => host.querySelector<HTMLButtonElement>('[aria-label="显示 BytePlus SK"]')!.click())
-  await act(async () => button(host, 'TTS 设置').click())
+  await act(async () => button(host, '音频设置').click())
   expect(read.mock.calls[0][1]!.aborted).toBe(true)
   await act(async () => late.resolve('Late-private-sk'))
   expect(host.textContent).not.toContain('Late-private-sk')
