@@ -3,6 +3,7 @@ import type { CanvasNode } from '../shared/contracts'
 import { TaskSummarySchema, type TaskSummary, type SeedanceFinalize } from '../shared/v2'
 import { ApiError, type CanvasApi } from './api'
 import { mergeSubmissions } from './generationHistory'
+import type { CameraGeneration } from '../shared/multiangleCamera'
 
 export function useGenerationSubmission({ api, workspace, tasks, flush, refresh, report }: {
   api: CanvasApi; workspace: string; tasks: readonly TaskSummary[]
@@ -20,20 +21,21 @@ export function useGenerationSubmission({ api, workspace, tasks, flush, refresh,
     })
   }, [tasks])
   const merged = useMemo(() => mergeSubmissions(tasks, pending), [tasks, pending])
-  const generate = useCallback(async (node: CanvasNode, finalize?: SeedanceFinalize) => {
+  const generate = useCallback(async (node: CanvasNode, finalize?: SeedanceFinalize, camera?: CameraGeneration) => {
     if (dispatching.current) return
     dispatching.current = true; setSubmitting(true)
     const requestId = crypto.randomUUID()
     const now = tasks.reduce((latest, task) => Math.max(latest, task.createdAt + 1), Date.now())
     const intent: TaskSummary = { id: requestId, requestId, nodeId: node.id, workspaceId: workspace,
-      status: 'submitted', resultIds: [], createdAt: now, updatedAt: now }
+      status: 'submitted', resultIds: [], createdAt: now, updatedAt: now, ...(camera ? { cameraSourceAssetId: camera.sourceAssetId } : {}) }
     setPending((old) => [...old, intent])
     let sent = false, accepted = false
     try {
       const revision = await flush()
       sent = true
       const task = TaskSummarySchema.parse(node.kind === 'tts-generation' ? await api.ttsGenerate(workspace, node.id, revision, requestId)
-        : finalize ? await api.generate(workspace, node.id, revision, requestId, finalize)
+        : camera ? await api.generate(workspace, node.id, revision, requestId, undefined, camera)
+          : finalize ? await api.generate(workspace, node.id, revision, requestId, finalize)
           : await api.generate(workspace, node.id, revision, requestId))
       if (task.nodeId !== node.id || task.workspaceId !== workspace || (task.requestId && task.requestId !== requestId)) throw new Error('任务回执归属不一致，请刷新核对')
       accepted = true

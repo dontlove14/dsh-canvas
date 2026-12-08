@@ -16,6 +16,7 @@ import { ReviewButton } from './ReviewControls'
 import { SeedanceDraftControls, SeedanceFinalizeButton } from './SeedanceDraftControls'
 import { ResultToolbar } from './ResultToolbar'
 import { ActionIcon } from './ResourceNode'
+import { MultiangleButton } from './MultiangleControls'
 
 export function GenerationGlyph({ video = false }: { video?: boolean }) {
   return <svg width="44" height="44" viewBox="0 0 48 48" fill="currentColor" aria-hidden="true">
@@ -71,6 +72,9 @@ function GenerationNodeBody({ node, asset, results, task, selected, expanded, ap
             anchor={expanded ? { position: { x: node.position.x + index % size.columns * (size.cell.width + 10),
               y: node.position.y + Math.floor(index / size.columns) * (size.cell.height + 10) }, size: size.cell } : undefined}>
               {selected && <SeedanceFinalizeButton task={task} asset={item} />}
+              <MultiangleButton nodeId={node.id} asset={item} anchor={expanded ? { position: {
+                x: node.position.x + index % size.columns * (size.cell.width + 10),
+                y: node.position.y + Math.floor(index / size.columns) * (size.cell.height + 10) }, size: size.cell } : undefined} />
               {expanded ? <>
                 {item.id === asset.id && <ReviewButton asset={item} />}
                 <UiButton title="下载原文件" aria-label="下载原文件" onClick={() => download(api, workspace, item)}><ActionIcon action="download" /></UiButton>

@@ -49,7 +49,7 @@ import { RelationshipEdge, relationshipEdges, type RelationshipFlowEdge } from '
 import { NodeLoading, NodeLoadingContext, TaskDetailNavigationContext, useNodeLoadingEnvironment } from './NodeLoading'
 import { createLoadingResolutionStore, LoadingResolutionContext } from './loadingResolution'
 import { HistoryNode } from './HistoryNode'
-import { generationHistory, historyFrame, historyEditorAnchor, resultHandle, EMPTY_HISTORY_DIMENSIONS, type GenerationCard, type HistoryDimensions } from './generationHistory'
+import { generationHistory, hasGenerationHistory, historyFrame, historyEditorAnchor, resultHandle, EMPTY_HISTORY_DIMENSIONS, type GenerationCard, type HistoryDimensions } from './generationHistory'
 import { useGenerationSubmission } from './useGenerationSubmission'
 import { SeedanceDraftContext, SeedanceFinalizeDialog } from './SeedanceDraftControls'
 import { useHistoryInspection, type HistoryInspection } from './useHistoryInspection'
@@ -90,6 +90,9 @@ import { NodeContextMenu } from './NodeContextMenu'
 import { nodeMenuTarget } from './nodeMenuTarget'
 import type { NodeMenuTarget } from './useCanvasNodeClipboard'
 import type { ReviewProvider } from '../shared/seedanceReview'
+import { MultiangleProvider, type CameraAnchor } from './MultiangleControls'
+import { MultiangleEditor } from './MultiangleEditor'
+import { cameraSourceTask } from '../shared/multiangleCamera'
 
 const EMPTY_TASKS: TaskSummary[] = []
 const EMPTY_ASSETS: Asset[] = []
@@ -172,7 +175,8 @@ const MediaNode = memo(function MediaNode({ data, selected }: NodeProps<FlowNode
 function MediaNodeContent({ data, selected }: Pick<NodeProps<FlowNode>, 'data' | 'selected'>) {
   const { node, asset, task, results, api, workspace, onOpen, onResult } = data
   const generation = isGeneration(node.kind)
-  if (generation && data.cards.length > 1) return <HistoryNode node={node} cards={data.cards} connectedAssets={data.connectedAssets}
+  if (data.cards.length > 1 || node.kind === 'image-asset' && data.cards.length > 0) return <HistoryNode node={node} cards={data.cards} connectedAssets={data.connectedAssets}
+    sourceAsset={node.kind === 'image-asset' ? asset : undefined}
     selected={!!selected} expanded={data.expanded} api={api} workspace={workspace} playing={data.playing}
     onPlay={data.onPlay} onStop={data.onStop} onRename={data.onRename} onExpand={data.onExpand} onOpen={onOpen} onSize={data.onSize}
     onInspect={data.onInspect} inspection={data.inspection} dimensions={data.historyDimensions} onDimensions={data.onHistoryDimensions} />
@@ -366,6 +370,18 @@ export function CanvasWorkspace({ api, workspace, title, onBack, active = true, 
     api, workspace, tasks: state?.tasks ?? EMPTY_TASKS, flush: canvas.flush, refresh: canvas.refresh, report,
   })
   const [draftTarget, setDraftTarget] = useState<{ task: TaskSummary; asset: Asset } | null>(null)
+  const [cameraTarget, setCameraTarget] = useState<{ nodeId: string; asset: Asset; anchor?: CameraAnchor } | null>(null)
+  const closeCamera = useCallback(() => setCameraTarget(null), [])
+  const cameraEnvironment = useMemo(() => ({ disabled: readOnly || submitting, open: (nodeId: string, asset: Asset, anchor?: CameraAnchor) => {
+    if (readOnly || submitting || asset.kind !== 'image') return
+    setSelected([nodeId]); setSelectedEdges([])
+    setCameraTarget({ nodeId, asset, anchor })
+  } }), [readOnly, submitting])
+  useEffect(() => {
+    if (cameraTarget && (!active || !pageVisible || readOnly || !selected.includes(cameraTarget.nodeId)
+      || !graph.nodes.some((node) => node.id === cameraTarget.nodeId)
+      || !assets.some((asset) => asset.id === cameraTarget.asset.id))) setCameraTarget(null)
+  }, [active, pageVisible, readOnly, selected, graph.nodes, assets, cameraTarget])
   const closeDraft = useCallback(() => setDraftTarget(null), [])
   const draftEnvironment = useMemo(() => ({ submitting, open: (task: TaskSummary, asset: Asset) => {
     if (readOnly || submitting || task.status !== 'completed' || !task.resultIds.includes(asset.id)
@@ -405,7 +421,7 @@ export function CanvasWorkspace({ api, workspace, title, onBack, active = true, 
     if (!expandedGroups[id] && tasks.filter((task) => task.nodeId === id).length > 1) history.beginEditing(id)
   }, [history.beginEditing])
   const inspectionAnchor = activeNode && history.inspection ? historyEditorAnchor(activeNode,
-    generationHistory(activeNode.id, tasks, assets), history.inspection.identity, history.inspection.assetId,
+    generationHistory(activeNode.id, tasks, assets, activeNode.kind === 'image-asset'), history.inspection.identity, history.inspection.assetId,
     historyDimensions[activeNode.id]) : undefined
   const previewFor = (node: CanvasNode): Asset | undefined => {
     if (!isGeneration(node.kind)) return projection.assetById.get(node.assetId ?? '')
@@ -427,7 +443,7 @@ export function CanvasWorkspace({ api, workspace, title, onBack, active = true, 
     const next = graph.nodes.map((node): FlowNode => {
     const projected = projection.byNode.get(node.id) ?? EMPTY_PROJECTION
     const { results, connectedAssets, task } = projected
-    const cards = isGeneration(node.kind) ? projected.cards : EMPTY_CARDS
+    const cards = isGeneration(node.kind) ? projected.cards : node.kind === 'image-asset' ? projected.cameraCards : EMPTY_CARDS
     const asset = previewFor(node)
     const rotation = rotations[node.id]?.assetId === asset?.id ? rotations[node.id]?.angle ?? 0 : 0
     const dimensions = historyDimensions[node.id] ?? EMPTY_HISTORY_DIMENSIONS
@@ -460,7 +476,7 @@ export function CanvasWorkspace({ api, workspace, title, onBack, active = true, 
   const edgeCache = useRef<RelationshipFlowEdge[]>([])
   const baseEdges = useMemo<RelationshipFlowEdge[]>(() => {
     const previous = new Map(edgeCache.current.map((edge) => [edge.id, edge]))
-    const historySources = new Set(graph.nodes.filter((node) => isGeneration(node.kind) && (projection.byNode.get(node.id)?.cards.length ?? 0) > 1).map((node) => node.id))
+    const historySources = new Set(graph.nodes.filter((node) => hasGenerationHistory(node, tasks)).map((node) => node.id))
     const next = graph.edges.map((edge): RelationshipFlowEdge => {
       const asset = projection.assetById.get(edge.assetId)
       const value: RelationshipFlowEdge = { ...edge, type: 'relationship',
@@ -616,7 +632,7 @@ export function CanvasWorkspace({ api, workspace, title, onBack, active = true, 
     } catch (error) { report(error); setLeaving(false) }
   }
   const selectionEnvironment = useMemo(() => ({ selecting: marquee.selecting, selectedIds: selected, readOnly }), [marquee.selecting, selected, readOnly])
-  return <SeedanceDraftContext.Provider value={draftEnvironment}><TaskDetailNavigationContext.Provider value={openTaskDetail}><ReviewContext.Provider value={reviewEnvironment}><LoadingResolutionContext.Provider value={loadingResolution}><NodeLoadingContext.Provider value={loadingEnvironment}><CanvasSelectionContext.Provider value={selectionEnvironment}><div className="dc-root" ref={loadingRoot} data-agent-readonly={readOnly}>
+  return <MultiangleProvider value={cameraEnvironment}><SeedanceDraftContext.Provider value={draftEnvironment}><TaskDetailNavigationContext.Provider value={openTaskDetail}><ReviewContext.Provider value={reviewEnvironment}><LoadingResolutionContext.Provider value={loadingResolution}><NodeLoadingContext.Provider value={loadingEnvironment}><CanvasSelectionContext.Provider value={selectionEnvironment}><div className="dc-root" ref={loadingRoot} data-agent-readonly={readOnly}>
     <header className="dc-header"><UiButton className="dc-ui-back" autoFocus={active} disabled={uploading || submitting || leaving} title={uploading ? '请等待文件接收完成' : submitting ? '请等待任务提交完成' : '保存并返回项目列表'} onClick={() => void returnToProjects()}>← <span>{leaving ? '保存中…' : '项目列表'}</span></UiButton>
       <div className="dc-title dc-workspace-title"><div><strong title={title}>{title}</strong><small>无限画布</small></div></div>
       <AgentControlBar api={api} canvasId={workspace} sessionId={sessionId} control={state?.agentControl} flush={canvas.flush} refresh={canvas.refresh} report={report} disabled={uploading || submitting || leaving || !state} />
@@ -688,13 +704,18 @@ export function CanvasWorkspace({ api, workspace, title, onBack, active = true, 
             targetX: creation.menu.position.x, targetY: creation.menu.position.y, targetPosition: Position.Left })[0]}
             fill="none" stroke="var(--dc-accent)" strokeWidth="1.7" strokeDasharray="5 4" />
         </svg></ViewportPortal>}
-        {active && pageVisible && !agentPresentation.taskId && !marquee.selecting && activeNode && (inspectionAnchor || history.restoring) &&
+        {active && pageVisible && !cameraTarget && !agentPresentation.taskId && !marquee.selecting && activeNode && (inspectionAnchor || history.restoring) &&
           <GenerationSnapshotEditor api={api} workspace={workspace} snapshot={history.snapshot} assets={assets} error={history.error} restoring={history.restoring}
             readOnly={readOnly} onOpen={onOpen}
             anchor={inspectionAnchor ?? { position: activeNode.position, size: mediaSizes[activeNode.id] ?? { width: 320, height: 180 } }} />}
         {active && pageVisible && agentPresentation.taskId && activeNode && <PresentedTaskEditor taskId={agentPresentation.taskId} nodeId={activeNode.id}
           api={api} workspace={workspace} assets={assets} onOpen={onOpen} anchor={{ position: activeNode.position, size: mediaSizes[activeNode.id] ?? { width: 320, height: 180 } }} />}
-        {active && !marquee.selecting && !agentPresentation.taskId && activeNode && !history.restoring && nodeEditorVisible(activeNode, previewFor(activeNode), !!expandedGroups[activeNode.id]) && <FloatingEditor node={activeNode} graph={graph} assets={assets} tasks={tasks} models={models} api={api} workspace={workspace}
+        {active && pageVisible && !readOnly && !marquee.selecting && !agentPresentation.taskId && activeNode && cameraTarget?.nodeId === activeNode.id &&
+          <MultiangleEditor key={`${activeNode.id}:${cameraTarget.asset.id}`} node={activeNode} asset={cameraTarget.asset}
+            sourceTask={cameraSourceTask(cameraTarget.asset, tasks)} models={models} api={api} workspace={workspace}
+            anchor={cameraTarget.anchor ?? { position: activeNode.position, size: mediaSizes[activeNode.id] ?? { width: 320, height: 180 } }}
+            submitting={submitting} onClose={closeCamera} onSubmit={(input) => { if (!readOnly) void generate(activeNode, undefined, input) }} />}
+        {active && !cameraTarget && !marquee.selecting && !agentPresentation.taskId && activeNode && !history.restoring && nodeEditorVisible(activeNode, previewFor(activeNode), !!expandedGroups[activeNode.id]) && <FloatingEditor node={activeNode} graph={graph} assets={assets} tasks={tasks} models={models} api={api} workspace={workspace}
           readOnly={readOnly}
           ttsConfigured={ttsConfigured} ttsConfigurationError={ttsConfigurationError}
           nodeSize={mediaSizes[activeNode.id]} onResult={onResult}
@@ -763,7 +784,7 @@ export function CanvasWorkspace({ api, workspace, title, onBack, active = true, 
           : <VideoPlayer key={preview.id} src={api.media(workspace, preview.id)} api={api} canvas={workspace} assetId={preview.id} autoPlay preview label={preview.filename} />}
       </UiMediaModal>)}
     <SeedanceFinalizeDialog target={draftTarget} readOnly={readOnly} onClose={closeDraft} />
-  </div></CanvasSelectionContext.Provider></NodeLoadingContext.Provider></LoadingResolutionContext.Provider></ReviewContext.Provider></TaskDetailNavigationContext.Provider></SeedanceDraftContext.Provider>
+  </div></CanvasSelectionContext.Provider></NodeLoadingContext.Provider></LoadingResolutionContext.Provider></ReviewContext.Provider></TaskDetailNavigationContext.Provider></SeedanceDraftContext.Provider></MultiangleProvider>
 }
 
 interface EditorProps {

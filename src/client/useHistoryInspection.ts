@@ -54,13 +54,18 @@ export function useHistoryInspection({ api, workspace, active, node, expanded, t
   useEffect(() => {
     if (readOnly) { if (restore) setRestore(undefined); return }
     if (!active || expanded || !node || restore !== node.id || !snapshot) return
+    // Same-node camera references never become ordinary node inputs or graph edges.
+    if (node.kind === 'image-asset' || !isTtsSnapshot(snapshot) && snapshot.referenceIds.some((id) =>
+      tasks.some((task) => task.nodeId === node.id && task.resultIds.includes(id)))) {
+      initialized.current.add(node.id); setRestore(undefined); return
+    }
     // Provider prompts contain numbered references. Restore UUID tokens, never edges.
     const prompt = isTtsSnapshot(snapshot) ? snapshot.prompt : snapshot.prompt.replace(/\[参考(图|视频|音频)(\d+)\]/g, (marker, _kind, number) =>
       snapshot.referenceIds[Number(number) - 1] ? assetToken(snapshot.referenceIds[Number(number) - 1]) : marker)
     const fields = { prompt, modelId: isTtsSnapshot(snapshot) ? null : snapshot.model.id, params: snapshot.params }
     if (node.prompt !== prompt || node.modelId !== fields.modelId || JSON.stringify(node.params) !== JSON.stringify(fields.params)) patchNode(node.id, fields)
     initialized.current.add(node.id); setRestore(undefined)
-  }, [active, expanded, node, restore, snapshot, patchNode, readOnly])
+  }, [active, expanded, node, restore, snapshot, patchNode, readOnly, tasks])
   return { inspection: inspectedTask ? inspection : undefined, inspect, beginEditing,
     snapshot, error: read?.key === key ? read.error : undefined,
     restoring: !readOnly && !expanded && restore === node?.id }

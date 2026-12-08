@@ -21,7 +21,7 @@ export function resolveOutput(graph: CanvasGraph, sourceId: string, handleId: st
   const source = graph.nodes.find((node) => node.id === sourceId)
   if (!source) return
   const history = hasGenerationHistory(source, env.tasks)
-  const results = history ? generationHistory(source.id, env.tasks, env.assets).flatMap((card) => card.results)
+  const results = history ? generationHistory(source.id, env.tasks, env.assets, source.kind === 'image-asset').flatMap((card) => card.results)
     : nodeResults(source.id, env.tasks, env.assets)
   const asset = connectionAsset(source, env.assets, results, handleId, history, !!env.expandedGroups[source.id])
   return asset ? { sourceId, assetId: asset.id, handleId, history } : undefined
@@ -32,9 +32,8 @@ export function outputAvailable(graph: CanvasGraph, reference: OutputReference, 
   const source = graph.nodes.find((node) => node.id === reference.sourceId)
   if (!source || !env.assets.some((asset) => asset.id === reference.assetId)) return false
   if (reference.history && (!env.expandedGroups[source.id] || reference.handleId !== `result:${reference.assetId}`)) return false
-  return isGeneration(source.kind)
-    ? env.tasks.some((task) => task.nodeId === source.id && task.resultIds.includes(reference.assetId))
-    : source.assetId === reference.assetId
+  return (!isGeneration(source.kind) && source.assetId === reference.assetId)
+    || env.tasks.some((task) => task.nodeId === source.id && task.resultIds.includes(reference.assetId))
 }
 
 /** Same connection policy for direct wiring and wiring to a newly created node. */

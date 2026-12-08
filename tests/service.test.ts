@@ -10,6 +10,7 @@ import { Store } from '../src/host/store'
 import { apply } from '../src/host/index'
 import { assetToken } from '../src/shared/promptMentions'
 import { emptyGraph, defaultParams, validateGraph, type CanvasNode, type Task, type CanvasGraph, type ModelInput } from '../src/shared/contracts'
+import { DEFAULT_CAMERA } from '../src/shared/multiangleCamera'
 
 // A real 1×1 PNG; video fixture only exercises streaming/range transport.
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aZAAAAABJRU5ErkJggg==', 'base64')
@@ -73,6 +74,71 @@ async function waitImport(instance: CanvasService, taskId: string) {
   }
   throw new Error('Import did not complete')
 }
+
+describe('same-node camera generation', () => {
+  it('submits the selected real image and preserves the uploaded node, graph and original; replays exact requests', async () => {
+    let submissions = 0
+    const base = await stub((_req, res) => { submissions++; res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({ data: [{ b64_json: png.toString('base64') }] })) })
+    const instance = await service(), config = await model(instance, base)
+    const imported = await (await upload(instance, png)).json(), source = await waitImport(instance, imported.taskId)
+    const before = instance.store.state('w'), original = before.graph.nodes.find((node) => node.assetId === source.id)!
+    const requestId = randomUUID(), revision = before.graphRevision
+    const camera = { sourceAssetId: source.id, modelId: config.id, pose: { ...DEFAULT_CAMERA, azimuth: 180 },
+      params: { ...defaultParams(config), size: '1536x1024' }, instruction: '' }
+    const first = await instance.generate('w', original.id, revision, requestId, false, false, undefined, undefined, camera)
+    expect(first.nodeId).toBe(original.id)
+    expect(first.snapshot.referenceIds).toEqual([source.id])
+    expect(first.snapshot.prompt).toContain('从背面观察')
+    expect((await instance.store.taskSummary(first, requestId)).cameraSourceAssetId).toBe(source.id)
+    expect((await instance.generate('w', original.id, revision, requestId, false, false, undefined, undefined, camera)).id).toBe(first.id)
+    await expect(instance.generate('w', original.id, revision, requestId, false, false, undefined, undefined,
+      { ...camera, pose: { ...DEFAULT_CAMERA, azimuth: 90 } })).rejects.toMatchObject({ code: 'REQUEST_REUSED' })
+    const completed = await waitFor(instance, first.id, 'completed')
+    expect(completed.resultIds).toHaveLength(1)
+    expect(submissions).toBe(1)
+    expect(instance.store.state('w').graph).toEqual(before.graph)
+    expect(instance.store.state('w').assets.find((asset) => asset.id === source.id)).toEqual(source)
+    const summary = await instance.store.snapshot('w')
+    expect(summary.tasks.find((task) => task.id === imported.taskId)?.imageOutputSize).toBeUndefined()
+    expect(summary.tasks.find((task) => task.id === completed.id)?.imageOutputSize)
+      .toEqual({ size: camera.params.size, model: { id: config.id, model_id: config.model_id, protocol: config.protocol } })
+    const derived = { ...camera, sourceAssetId: completed.resultIds[0] }
+    await expect(instance.generate('w', original.id, revision, randomUUID(), false, false, undefined, undefined,
+      { ...derived, params: { ...derived.params, size: '1024x1024' } })).rejects.toMatchObject({ code: 'CAMERA_SIZE_MISMATCH' })
+    expect(instance.store.state('w').tasks).toHaveLength(1)
+    const next = await instance.generate('w', original.id, revision, randomUUID(), false, false, undefined, undefined, derived)
+    expect((await waitFor(instance, next.id, 'completed')).snapshot.params).toMatchObject({ size: '1536x1024' })
+    expect(submissions).toBe(2)
+    const target = { ...node(), modelId: config.id, params: defaultParams(config) }
+    const graph = { ...before.graph, nodes: [...before.graph.nodes, target], edges: [{ id: randomUUID(), source: original.id, target: target.id, assetId: completed.resultIds[0] }] }
+    expect(() => validateGraph(graph, instance.store.state('w').assets, instance.store.state('w').tasks)).not.toThrow()
+    expect(await instance.saveGraph('w', graph, revision)).toBeTruthy()
+  })
+  it('rejects another node’s image, stale revisions, incompatible models and mixed modes before acceptance', async () => {
+    const instance = await service(), config = await model(instance, 'http://127.0.0.1:1/v1')
+    const imported = await (await upload(instance, png)).json(), source = await waitImport(instance, imported.taskId)
+    const state = instance.store.state('w'), original = state.graph.nodes.find((node) => node.assetId === source.id)!
+    const other = { ...node(), modelId: config.id, params: defaultParams(config) }
+    const saved = await instance.saveGraph('w', { ...state.graph, nodes: [...state.graph.nodes, other] }, state.graphRevision)
+    const camera = { sourceAssetId: source.id, modelId: config.id, pose: DEFAULT_CAMERA, params: defaultParams(config), instruction: '' }
+    await expect(instance.generate('w', other.id, saved.graphRevision, randomUUID(), false, false, undefined, undefined, camera)).rejects.toMatchObject({ code: 'CAMERA_SOURCE_INVALID' })
+    await expect(instance.generate('w', original.id, saved.graphRevision - 1, randomUUID(), false, false, undefined, undefined, camera)).rejects.toMatchObject({ code: 'GRAPH_CONFLICT' })
+    await expect(instance.generate('w', original.id, saved.graphRevision, randomUUID(), true, false, undefined, undefined, camera)).rejects.toThrow('不能与其他生成模式合并')
+    const video = await model(instance, 'http://127.0.0.1:1/v1', 'video')
+    await expect(instance.generate('w', original.id, saved.graphRevision, randomUUID(), false, false, undefined, undefined,
+      { ...camera, modelId: video.id })).rejects.toMatchObject({ code: 'CAMERA_MODEL_INVALID' })
+    expect(instance.store.state('w').tasks.filter((task) => task.snapshot)).toHaveLength(0)
+  })
+  it('rechecks the manual commit guard without creating a task on cancellation', async () => {
+    const instance = await service(), config = await model(instance, 'http://127.0.0.1:1/v1')
+    const imported = await (await upload(instance, png)).json(), source = await waitImport(instance, imported.taskId)
+    const state = instance.store.state('w'), original = state.graph.nodes.find((node) => node.assetId === source.id)!
+    const camera = { sourceAssetId: source.id, modelId: config.id, pose: DEFAULT_CAMERA, params: defaultParams(config), instruction: '' }
+    await expect(instance.generate('w', original.id, state.graphRevision, randomUUID(), false, false, () => { throw new Error('接管取消') }, undefined, camera)).rejects.toThrow('接管取消')
+    expect(instance.store.state('w').tasks).toHaveLength(0)
+    expect(instance.store.state('w').graph).toEqual(state.graph)
+  })
+})
 
 it('bounds collaboration SSE to the newest pending snapshot and cleans up on cancel', async () => {
   const instance = await service()

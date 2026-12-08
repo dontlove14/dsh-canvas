@@ -14,6 +14,7 @@ import { SignedImage } from './SignedMedia'
 import { NodeLoading, NodeLoadingBoundary, useNodeMediaLoading } from './NodeLoading'
 import { ReviewButton } from './ReviewControls'
 import { observeVisibility } from './observeVisibility'
+import { MultiangleButton } from './MultiangleControls'
 
 export function ActionIcon({ action }: { action: 'rotate' | 'download' | 'expand' }) {
   return <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -56,6 +57,7 @@ function ResourceNodeBody({ node, asset, task, selected, api, workspace, rotatio
     <NodeToolbar position={Position.Top} align="end" offset={42} isVisible={actionsVisible} style={NODE_OVERLAY_STYLE}>
       <div className="dc-resource-toolbar nodrag nopan nowheel" role="toolbar" aria-label={asset.kind === 'image' ? '图片操作' : '视频操作'}>
         <ReviewButton asset={asset} />
+        <MultiangleButton nodeId={node.id} asset={asset} />
         {asset.kind === 'image' && <UiButton title="顺时针旋转 90°" aria-label="顺时针旋转 90°" onClick={() => onRotate(node.id, asset.id)}><ActionIcon action="rotate" /></UiButton>}
         <UiButton title="下载原文件" aria-label="下载原文件" onClick={() => {
           const link = document.createElement('a'); link.href = api.media(workspace, asset.id, true); link.download = asset.filename; link.click()

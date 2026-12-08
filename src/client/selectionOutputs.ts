@@ -8,7 +8,8 @@ export function selectionOutputs(graph: CanvasGraph, ids: readonly string[], env
   for (const node of graph.nodes) {
     if (!selected.has(node.id)) continue
     const references = hasGenerationHistory(node, env.tasks) && env.expandedGroups[node.id]
-      ? generationHistory(node.id, env.tasks, env.assets).flatMap((card) => card.results)
+      ? [...generationHistory(node.id, env.tasks, env.assets, node.kind === 'image-asset').flatMap((card) => card.results),
+        ...env.assets.filter((asset) => asset.id === node.assetId)]
         .map((asset) => resolveOutput(graph, node.id, resultHandle(asset.id), env))
       : [resolveOutput(graph, node.id, null, env)]
     for (const reference of references) if (reference && !seen.has(reference.assetId)) {
@@ -33,11 +34,11 @@ export function selectionDownloads(graph: CanvasGraph, ids: readonly string[], e
   for (const node of graph.nodes) {
     if (!selected.has(node.id)) continue
     const history = hasGenerationHistory(node, env.tasks)
-    const cards = history ? generationHistory(node.id, env.tasks, env.assets) : undefined
-    const results = isGeneration(node.kind) ? (history
+    const cards = history ? generationHistory(node.id, env.tasks, env.assets, node.kind === 'image-asset') : undefined
+    const results = history || isGeneration(node.kind) ? (history
       ? cards!.flatMap((card) => card.results)
       : nodeResults(node.id, env.tasks, env.assets)) : []
-    const visible = env.expandedGroups[node.id] ? results : []
+    const visible = env.expandedGroups[node.id] ? [...results, ...env.assets.filter((asset) => asset.id === node.assetId)] : []
     const main = !history || !env.expandedGroups[node.id]
       ? (history ? cards![0]?.results[0]
         : isGeneration(node.kind) ? results.find((asset) => asset.id === node.selectedResultId) ?? results[0]

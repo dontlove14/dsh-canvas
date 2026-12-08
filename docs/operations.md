@@ -345,6 +345,8 @@ TTS也通过“配置模型”选择FishTTS / Model Link配置独立API Key，�
 
 默认交付流程以 [ADR-0021](adr/0021-local-update-and-package-retention.md) 为准；开发执行者先读根目录 [AGENTS](../AGENTS.md)。每轮修改完成后主动执行必要检查、版本同步、构建 / 打包、安装、重启和加载核验，再向用户交付。
 
+0.2.183多角度面板去掉提示词展示、原图正放，生成图按精确原任务继承尺寸。原generate/Worker、原assetId及历史保持；沿web3080全check、双构建及同包安装/加载核验，成功前保留182回退。用户手验610–615及真实模型效果，unknown不自动再次提交。
+
 当前已有本机 `web` profile运行于3080；日常更新先备份profile配置并正常停止已核实的目标进程，使用 `dsh plugin --profile web add <已核验tgz的绝对路径>`，随后 `dsh --profile web --port 3080 --no-open`。保留既有模型、数据和任务身份，不重复profile初始化，不操作5173实例。
 
 开发执行者启动驻留Harness时使用独立macOS Terminal窗口运行上述命令，避免服务随临时执行会话清理而停止；日志重定向到工作区外0700目录中的0600文件，不在终端显示认证链接。核对监听PID对应web / 3080和独立Terminal进程链，并认证核验根页 / 插件接口 / 实际client preload。独立Terminal窗口需持续运行；重启前仅正常停止已核实的监听进程。

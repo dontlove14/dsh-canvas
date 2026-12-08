@@ -1,5 +1,7 @@
 # 开发交付规则
 
+- 多角度相机按[ADR-0130](docs/adr/0130-multiangle-camera-and-same-node-image-editing.md)：图片卡外原顶部图标入口、下方机位面板，真实sourceAssetId及当前模型族prompt，原图预览正放、不重建隐藏图，面板不展示提示词。生成图沿实际原任务尺寸，换模型须匹配原宽高比和分辨率档位，仅无生成记录的上传图可选尺寸。用户显式提交沿原owner generate/修订/回执/Worker，同节点独立task/asset，上传原图保留，引用/下载/端口核真实结果；无新节点/图字段/DDL/历史迁移/Agent工具或付费权限，丢失回执不重POST。
+
 - 客户画布打开与授权按[ADR-0129](docs/adr/0129-opened-canvas-read-and-native-edit-cards.md)：真实owner界面报告当前会话已载入画布只读，绑定实例/挂载/选择ID/顺序并5秒失联失效；GET候选/模型参数不授读权，关闭/切换/撤销/卸载与迟到响应守卫保持。明确撤销后同选择心跳不恢复；显式批准独立保持。#无画布/空图/失权/失败用无插入稳定提示，同预设通知不重探。编辑缺权由canvas_api_access原生卡片、真实允许答案批准，批准后新inspect，不要求顶部按钮、不增工具/付费生成/图/DDL/历史。
 
 - 客户预设聊天#按[ADR-0127](docs/adr/0127-shared-canvas-api-and-scoped-external-operators.md)：菜单/提示共用真实挂载资格，宿主仅列当前会话/挂载read批准画布；读取前后核实例与授权指纹、分页同绑定，撤权/卸载/迟到拒绝。引用不增edit/control、不开放file，精确ID交canvas_api_inspect detail；原内置节点/素材协议、@及/保持，方法/hash/反例/包核同步。

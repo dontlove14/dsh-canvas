@@ -12,7 +12,7 @@ export function nodeEditorVisible(node: CanvasNode, asset: Asset | undefined, ex
 }
 /** History requires an expanded, explicit asset port; persisted edges stay fixed. */
 export function connectionAsset(node: CanvasNode, assets: readonly Asset[], results: readonly Asset[], handle: string | null, history = false, expanded = false): Asset | undefined {
-  if (history) return expanded && handle?.startsWith('result:') ? results.find((asset) => `result:${asset.id}` === handle) : undefined
+  if (history) return expanded && handle?.startsWith('result:') ? [...results, ...assets.filter((asset) => asset.id === node.assetId)].find((asset) => `result:${asset.id}` === handle) : undefined
   if (handle) return undefined
   return isGeneration(node.kind) ? results.find((asset) => asset.id === node.selectedResultId) ?? results[0] : assets.find((asset) => asset.id === node.assetId)
 }

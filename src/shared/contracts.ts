@@ -414,9 +414,8 @@ export function validateGraph(graph: CanvasGraph, assets: readonly Asset[], task
       }), false)
     }
     if (!isGeneration(target.kind) || source.id === target.id) throw new Error('连线只能连接到其他生成节点')
-    const fromSource = isGeneration(source.kind)
-      ? tasks.some((task) => task.nodeId === source.id && task.resultIds.includes(asset.id))
-      : source.assetId === asset.id
+    const fromSource = (!isGeneration(source.kind) && source.assetId === asset.id)
+      || tasks.some((task) => task.nodeId === source.id && task.resultIds.includes(asset.id))
     if (!fromSource) throw new Error('引用的素材不属于上游节点')
     const key = `${target.id}:${asset.id}`
     if (seen.has(key)) throw new Error('不能重复引用同一素材')

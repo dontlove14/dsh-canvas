@@ -6,7 +6,7 @@ import { shareItems } from './canvasSharing'
 const EMPTY_ASSETS: Asset[] = []
 const EMPTY_CARDS: GenerationCard[] = []
 const EMPTY_CONNECTIONS: string[] = []
-export const EMPTY_PROJECTION = { results: EMPTY_ASSETS, cards: EMPTY_CARDS, connectedAssets: EMPTY_CONNECTIONS,
+export const EMPTY_PROJECTION = { results: EMPTY_ASSETS, cards: EMPTY_CARDS, cameraCards: EMPTY_CARDS, connectedAssets: EMPTY_CONNECTIONS,
   task: undefined as TaskSummary | undefined }
 type Projection = typeof EMPTY_PROJECTION
 
@@ -40,11 +40,12 @@ export function createCanvasProjection() {
           return oldCard?.task === task && oldCard.results === results ? oldCard : { task, results }
         }))
       const lastResult = [...group].reverse().find((task) => task.resultIds.length > 0)
+      const cameraCards = shareItems(old.cameraCards, cards.filter((card) => !!card.task.cameraSourceAssetId))
       const results = shareItems(old.results, cards.find((card) => card.task === lastResult)?.results ?? [])
       const connectedAssets = shareItems(old.connectedAssets, [...connections.get(id) ?? []])
       const task = group.at(-1)
-      next.set(id, old.task === task && old.results === results && old.cards === cards && old.connectedAssets === connectedAssets
-        ? old : { task, results, cards, connectedAssets })
+      next.set(id, old.task === task && old.results === results && old.cards === cards && old.cameraCards === cameraCards && old.connectedAssets === connectedAssets
+        ? old : { task, results, cards, cameraCards, connectedAssets })
     }
     previous = next
     return { byNode: next, assetById }

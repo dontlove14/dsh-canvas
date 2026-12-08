@@ -34,7 +34,7 @@ export function NodeContextMenu({ menu, graph, environment, bounds, copyIcon, co
       disabled: draftState.disabled || !draft.open, onSelect: () => draft.open?.(draftTask!, asset) })
     add({ id: 'download', label: '下载原文件', icon: <ActionIcon action="download" />, onSelect: () => onDownload(asset) })
     if (asset.kind !== 'audio') add({ id: 'view', label: '放大查看', icon: <ActionIcon action="expand" />, onSelect: () => onOpen(asset) })
-    if (state.node.kind === 'image-asset') add({ id: 'rotate', label: '顺时针旋转 90°', icon: <ActionIcon action="rotate" />,
+    if (state.node.kind === 'image-asset' && !state.history) add({ id: 'rotate', label: '顺时针旋转 90°', icon: <ActionIcon action="rotate" />,
       onSelect: () => onRotate(state.node.id, asset.id) })
     if (state.expanded && !state.history && state.stacked && asset.id !== state.main?.id)
       add({ id: 'main', label: '设为主图', onSelect: () => onResult(state.node.id, asset.id) })

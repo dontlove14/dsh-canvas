@@ -1,5 +1,7 @@
 # ADR 决策记录
 
+图片原顶部操作栏多角度相机、模型族提示词、同节点独立任务和原图保留见[ADR-0130](0130-multiangle-camera-and-same-node-image-editing.md)（已采纳；0.2.182；2026-12-07）。
+
 当前会话真实打开画布自动只读、稳定#提示与原生编辑授权卡片见[ADR-0129](0129-opened-canvas-read-and-native-edit-cards.md)（已采纳；0.2.180；2026-12-07）。
 
 Seedance 2.5参数内成片/样片选择、仅样片徽章与供应商有效期、按原任务/原凭据生成独立成片见[ADR-0128](0128-seedance-drafts-and-exact-source-finalization.md)（已采纳；0.2.174；2026-12-04）。

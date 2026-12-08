@@ -1,5 +1,7 @@
 # 文档导航与维护约定
 
+多角度相机的模型族提示词、原图片节点编辑与回执恢复见[ADR-0130](adr/0130-multiangle-camera-and-same-node-image-editing.md)；官方依据见[十个生图型号调研](proposals/multiangle-camera-prompt-research.md)。
+
 执行清单统一受控画布目标、原输入回执和派发前场景预检见[ADR-0119](adr/0119-execution-admission-and-scene-preflight.md)；0.2.164人工验收538–540。
 
 新增“后期”子 Agent 与固定版本 ffmpeg-skill 原代码集成的待审方案见[后期集成提案](proposals/post-production-agent-and-vendored-ffmpeg-skill-v0.1.md)。该文档为规划，尚未改变运行能力、依赖或已安装版本。

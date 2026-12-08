@@ -48,7 +48,7 @@ function deferred<T>() {
   const promise = new Promise<T>((yes) => { resolve = yes })
   return { promise, resolve }
 }
-async function setup(kind: 'image' | 'video' | 'audio' = 'image', missingModel = false) {
+async function setup(kind: 'image' | 'video' | 'audio' = 'image', missingModel = false, camera = false) {
   const model = kind === 'video' ? { ...MOCK_MODELS[2], id: crypto.randomUUID(), model_id: 'sora-2', name: 'Video fixture',
     api_base: 'http://test.invalid', has_api_key: true } : { ...MOCK_MODELS[0], ...BUILTIN_MODELS[0], has_api_key: true }
   const node: CanvasNode = { id: crypto.randomUUID(), kind: kind === 'audio' ? 'tts-generation' : `${kind}-generation`,
@@ -68,7 +68,7 @@ async function setup(kind: 'image' | 'video' | 'audio' = 'image', missingModel =
     { id: model.id, kind: 'video', model_id: model.model_id, name: model.name, api_base: model.api_base, protocol: 'openai-video' },
     prompt: `提示词提交${index} [参考图1]`, params: { size: kind === 'image' ? index ? '1280x720' : '1024x1024' : index ? '720x1280' : '1280x720', n: 1,
       ...(kind === 'video' ? { seconds: index ? 8 : 4 } : { quality: index ? 'high' as const : 'low' as const, background: 'transparent' as const }) },
-    referenceIds: kind === 'image' ? refs : [],
+    referenceIds: kind === 'image' ? camera && index === 1 ? [assets[0].id] : refs : [],
   })
   const details: TaskDetail[] = tasks.map((task, index) => ({ task: {
     id: task.id, nodeId: node.id, workspaceId: 'w', status: task.status, resultIds: task.resultIds, createdAt: task.createdAt,
@@ -119,6 +119,15 @@ async function setup(kind: 'image' | 'video' | 'audio' = 'image', missingModel =
 }
 
 describe('historical generation inspection', () => {
+  it('does not restore a same-node camera snapshot into ordinary generation parameters or references', async () => {
+    const f = await setup('image', false, true)
+    const before = structuredClone(f.getState().graph), saves = f.save.mock.calls.length
+    await f.click(f.card(1))
+    await f.click([...f.container.querySelectorAll('.dc-resource-toolbar button')].find((button) => button.getAttribute('aria-label') === '收起')!)
+    expect(f.getState().graph).toEqual(before)
+    expect(f.save.mock.calls.length).toBe(saves)
+    expect(f.submit).not.toHaveBeenCalled()
+  })
   it.each(['image', 'video', 'audio'] as const)('shows exact %s inputs readonly with no save, upload, action or submission when inspected', async (kind) => {
     const f = await setup(kind, true)
     const before = f.save.mock.calls.length

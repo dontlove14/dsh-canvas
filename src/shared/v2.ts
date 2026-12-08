@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { CanvasNodeSchema, CanvasEdgeSchema, CanvasGraphSchema, TaskSchema, type WorkspaceState, type Task, type TaskStatus } from './contracts'
 import type { CanvasControl } from './agent'
+import { CameraImageSizeSchema } from './multiangleCamera'
 
 export const V2_ROOT = 'api/canvas/v2'
 export const NameSchema = z.string().transform((v) => v.trim().normalize('NFC')).pipe(z.string().min(1).max(160))
@@ -33,6 +34,10 @@ export const SeedanceFinalizeSchema = z.object({
 export type SeedanceFinalize = z.infer<typeof SeedanceFinalizeSchema>
 export const TaskSummarySchema = TaskSchema.omit({ snapshot: true, error: true, providerTaskId: true }).extend({
   requestId: z.string().uuid().optional(), seedanceDraft: SeedanceDraftInfoSchema.optional(),
+  /** Derived from a real same-node image reference; not persisted in the graph. */
+  cameraSourceAssetId: z.string().uuid().optional(),
+  /** Original output preset from the exact saved task, without its prompt or credentials. */
+  imageOutputSize: CameraImageSizeSchema.optional(),
 })
 export type TaskSummary = z.infer<typeof TaskSummarySchema>
 export interface CanvasSnapshot extends Omit<WorkspaceState, 'tasks'> {

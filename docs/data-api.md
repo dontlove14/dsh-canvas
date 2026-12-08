@@ -1,5 +1,15 @@
 # 数据与 HTTP 接口参考
 
+0.2.182原owner POST `/api/canvas/v2/generate?canvas=<真实ID>`可选`camera:{sourceAssetId,modelId,pose:{azimuth,elevation,distance,lens},params:{size,n,background?,quality?},instruction?}`。nodeId/revision/requestId保持必填；pose角度0–360、−90–90，distance1–10，lens为standard/fisheye；instruction最多4000字符。params只接受当前图片尺寸/数量/背景/质量，能力同原模型校验；未知字段拒绝。省略camera保持原生成；不能与finalize/mock/tts合并。
+
+最小请求：从真实当前节点素材与已配置模型取得sourceAssetId/modelId和合法size，发送`{nodeId,revision,requestId,camera:{sourceAssetId,modelId,pose:{azimuth:45,elevation:30,distance:5,lens:"standard"},params:{size,n:1}}}`。响应202为原TaskSummary，新任务仍属原nodeId。宿主核同节点原assetId/历史resultIds、ready原文件、参考图模型及已保存修订，再生成模型族提示词；snapshot沿原model/prompt/params/referenceIds，无新图字段。拒绝使用其他节点/画布素材。
+
+TaskSummary可选cameraSourceAssetId只从宿主真实同节点参考投影。0.2.183对已有生成结果的图片任务投影可选`imageOutputSize:{size,model:{id,protocol,model_id}}`，不持久化新图/任务字段。上传节点仅将有cameraSourceAssetId的任务呈现为相机历史，原import摘要及其加载状态保持；内置生成节点保留原完整提交记录。
+
+使用生成图时，`params.size` 必须沿用该图原任务的尺寸，或使用当前模型同宽高比、同分辨率档位的对应预设。无生成记录的上传图可使用当前模型的任一有效尺寸。
+
+业务错误：409 CAMERA_SOURCE_INVALID（来源或原文件不可用）、CAMERA_SIZE_UNAVAILABLE（原图生成尺寸不可读）、GRAPH_CONFLICT、REQUEST_REUSED；400 CAMERA_MODEL_INVALID（非参考图生图模型）、CAMERA_SIZE_MISMATCH（不支持原图尺寸设置或提交尺寸不一致）或非法参数；403手动控制/owner拒绝。原存储/队列/大小限制保持。同requestId必须完整原camera及修订相同；回执丢失只能查询原requestId，不能自动再次提交。接口只供owner手动生成，不新增Agent工具权限；见[ADR-0130](adr/0130-multiangle-camera-and-same-node-image-editing.md)。
+
 0.2.174在原POST `/api/canvas/v2/generate?canvas=<当前画布ID>`中增加可选`finalize:{taskId,assetId,resolution:"1080p"|"4k"}`，nodeId、revision与requestId仍必填，沿用Harness owner鉴权和手动画布写权限。省略时原生成行为不变；mock/tts入口不接受成片操作。taskId/assetId必须来自同画布同节点的原成功样片，原文件ready，且有效期已确认未到期。渠道可选分辨率见[模型协议](providers.md)。
 
 最小请求：从实际graph任务摘要取得样片taskId与resultIds中的assetId，用`fetch('/api/canvas/v2/generate?canvas=' + canvasId, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({nodeId, revision, requestId:crypto.randomUUID(), finalize:{taskId, assetId, resolution:'1080p'}})})`提交。变量取真实状态与已保存修订；响应201为原TaskSummary，新任务仍在原节点，旧样片保留。回复丢失只能按原requestId/输入恢复，不自动新建第二次提交。

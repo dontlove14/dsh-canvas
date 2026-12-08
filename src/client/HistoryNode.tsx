@@ -7,6 +7,7 @@ import type { HistoryInspection } from './useHistoryInspection'
 import { CanvasHandle } from './CanvasHandle'
 import { NodeTitle } from './NodeTitle'
 import { ExpandGlyph, GenerationGlyph, ResultMedia } from './GenerationNode'
+import { mediaFrame } from './mediaLayout'
 import { AudioPlayer } from './AudioPlayer'
 import { MediaIcon } from './MediaIcon'
 import { SignedImage } from './SignedMedia'
@@ -18,9 +19,10 @@ import { observeVisibility } from './observeVisibility'
 import { SeedanceDraftControls, SeedanceFinalizeButton } from './SeedanceDraftControls'
 import { ResultToolbar } from './ResultToolbar'
 import { ActionIcon } from './ResourceNode'
+import { MultiangleButton } from './MultiangleControls'
 
 export const HistoryNode = memo(function HistoryNode({ node, cards, connectedAssets, selected, expanded, api, workspace, playing,
-  onPlay, onStop, onRename, onExpand, onOpen, onSize, onInspect, inspection, dimensions, onDimensions }: {
+  onPlay, onStop, onRename, onExpand, onOpen, onSize, onInspect, inspection, dimensions, onDimensions, sourceAsset }: {
   node: CanvasNode; cards: GenerationCard[]; connectedAssets: string[]; selected: boolean; expanded: boolean
   api: CanvasApi; workspace: string; playing: boolean; onPlay: (id: string) => void; onStop: (id: string) => void
   onRename: (id: string, title: string) => void; onExpand: (id: string) => void; onOpen: (asset: Asset) => void
@@ -28,12 +30,18 @@ export const HistoryNode = memo(function HistoryNode({ node, cards, connectedAss
   onInspect?: (value: HistoryInspection) => void; inspection?: HistoryInspection
   dimensions?: HistoryDimensions
   onDimensions?: (nodeId: string, assetId: string, width: number, height: number) => void
+  sourceAsset?: Asset
 }) {
   const audio = node.kind === 'tts-generation'
-  const acceptsInput = !audio || isTtsParams(node.params)
+  const acceptsInput = node.kind !== 'image-asset' && (!audio || isTtsParams(node.params))
   const [measured, setMeasured] = useState<HistoryDimensions>(EMPTY_HISTORY_DIMENSIONS)
   const displayDimensions = dimensions ?? measured
-  const size = historyFrame(cards, audio, expanded, displayDimensions)
+  const historySize = historyFrame(cards, audio, expanded, displayDimensions)
+  const sourceSize = sourceAsset ? mediaFrame(displayDimensions[sourceAsset.id]?.width ?? sourceAsset.width ?? 16,
+    displayDimensions[sourceAsset.id]?.height ?? sourceAsset.height ?? 9) : undefined
+  const size = sourceSize && expanded ? { ...historySize, width: Math.max(historySize.width, sourceSize.width),
+    height: historySize.height + 16 + sourceSize.height } : historySize
+  const sourceAnchor = sourceSize ? { position: { x: node.position.x, y: node.position.y + historySize.height + 16 }, size: sourceSize } : undefined
   const measure = (assetId: string, width: number, height: number) => {
     if (!(width > 0 && height > 0 && Number.isFinite(width) && Number.isFinite(height))) return
     if (displayDimensions[assetId]?.width === width && displayDimensions[assetId]?.height === height) return
@@ -99,6 +107,8 @@ export const HistoryNode = memo(function HistoryNode({ node, cards, connectedAss
                       && (inspection.assetId === asset.id || !inspection.assetId && resultIndex === 0))}
                     anchor={expanded ? historyEditorAnchor(node, cards, submissionIdentity(card.task), asset.id, displayDimensions) : undefined}>
                     <SeedanceFinalizeButton task={card.task} asset={asset} />
+                    <MultiangleButton nodeId={node.id} asset={asset}
+                      anchor={expanded ? historyEditorAnchor(node, cards, submissionIdentity(card.task), asset.id, displayDimensions) : undefined} />
                     <ReviewButton asset={asset} />
                     <UiButton title="下载原文件" aria-label="下载原文件" onClick={() => {
                       const link = document.createElement('a'); link.href = api.media(workspace, asset.id, true); link.download = asset.filename; link.click()
@@ -130,6 +140,21 @@ export const HistoryNode = memo(function HistoryNode({ node, cards, connectedAss
           </ResultToolbar>}
         </section>
       </NodeLoadingBoundary>)}
+      {expanded && sourceAsset && sourceSize && <NodeLoadingBoundary><section className="dc-history-card dc-camera-original" data-asset-id={sourceAsset.id}
+        aria-label="上传原图" style={{ width: sourceSize.width, height: sourceSize.height }}>
+        <ResultMedia asset={sourceAsset} api={api} workspace={workspace} playing={false} onPlay={() => {}} onStop={() => {}}
+          onOpen={() => onOpen(sourceAsset)} onDimensions={(width, height) => measure(sourceAsset.id, width, height)} />
+        <span className="dc-result-index">原图</span>
+        <ResultToolbar nodeId={node.id} assetId={sourceAsset.id} visible={actionsVisible} anchor={sourceAnchor}>
+          <MultiangleButton nodeId={node.id} asset={sourceAsset} anchor={sourceAnchor} />
+          <UiButton title="下载原文件" aria-label="下载原文件" onClick={() => {
+            const link = document.createElement('a'); link.href = api.media(workspace, sourceAsset.id, true); link.download = sourceAsset.filename; link.click()
+          }}><ActionIcon action="download" /></UiButton>
+          <UiButton title="查看原图" aria-label="查看原图" onClick={() => onOpen(sourceAsset)}><ActionIcon action="expand" /></UiButton>
+          <UiButton title="收起" aria-label="收起" onClick={() => onExpand(node.id)}><ExpandGlyph collapse /></UiButton>
+        </ResultToolbar>
+        <CanvasHandle type="source" id={resultHandle(sourceAsset.id)} />
+      </section></NodeLoadingBoundary>}
     </div>
   </article>
 })

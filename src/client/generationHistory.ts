@@ -7,9 +7,9 @@ export type HistoryDimensions = Readonly<Record<string, { width: number; height:
 export const EMPTY_HISTORY_DIMENSIONS: HistoryDimensions = Object.freeze({})
 
 /** Acceptance order breaks equal timestamps; completion never changes position. */
-export function generationHistory(nodeId: string, tasks: readonly TaskSummary[], assets: readonly Asset[]): GenerationCard[] {
+export function generationHistory(nodeId: string, tasks: readonly TaskSummary[], assets: readonly Asset[], cameraOnly = false): GenerationCard[] {
   const byId = new Map(assets.map((asset) => [asset.id, asset]))
-  return tasks.map((task, index) => ({ task, index })).filter(({ task }) => task.nodeId === nodeId)
+  return tasks.map((task, index) => ({ task, index })).filter(({ task }) => task.nodeId === nodeId && (!cameraOnly || !!task.cameraSourceAssetId))
     .sort((a, b) => b.task.createdAt - a.task.createdAt || b.index - a.index)
     .map(({ task }) => ({ task, results: task.resultIds.flatMap((id) => {
       const asset = byId.get(id)
@@ -17,8 +17,9 @@ export function generationHistory(nodeId: string, tasks: readonly TaskSummary[],
     }) }))
 }
 
-export function hasGenerationHistory(node: CanvasNode, tasks: readonly Pick<TaskSummary, 'nodeId'>[]): boolean {
-  return isGeneration(node.kind) && tasks.filter((task) => task.nodeId === node.id).length > 1
+export function hasGenerationHistory(node: CanvasNode, tasks: readonly Pick<TaskSummary, 'nodeId' | 'cameraSourceAssetId'>[]): boolean {
+  return isGeneration(node.kind) ? tasks.filter((task) => task.nodeId === node.id).length > 1
+    : node.kind === 'image-asset' && tasks.some((task) => task.nodeId === node.id && !!task.cameraSourceAssetId)
 }
 export const resultHandle = (assetId: string) => `result:${assetId}`
 export const submissionIdentity = (task: TaskSummary) => task.requestId ?? task.id

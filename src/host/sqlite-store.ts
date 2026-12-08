@@ -14,6 +14,7 @@ import { IdSchema, ModelRecordSchema, WorkspaceStateSchema, emptyGraph, capabili
   type ModelRecord, type ModelInput, type PublicModel, type WorkspaceState, type Asset, type MediaKind, type Task } from '../shared/contracts'
 import { maskSecret, SettingSecretRequestSchema, type SettingSecretRequest } from '../shared/settingSecrets'
 import { isMockModel } from '../shared/mockModels'
+import { cameraImageSize } from '../shared/multiangleCamera'
 import { BUILTIN_MODELS, builtinDefinition, correctSeedreamModelId, modelConfigured, modelRequiresEndpoint, isUnsupportedModelLinkH3, isSuspendedModelLinkWan, providerFor } from '../shared/modelCatalog'
 import { inspectSeedanceReference } from './media/seedanceReferences'
 import { FISH_TTS_ENDPOINT, TtsParamsSchema, TtsSettingsInputSchema, type TtsSettingsInput, type PublicTtsSettings, type TtsTaskSnapshot } from '../shared/contracts'
@@ -787,7 +788,13 @@ export class SqliteStore {
   async taskSummary(task: Task, requestId?: string): Promise<TaskSummary> {
     const { snapshot: _s, providerTaskId: _p, error: _e, ...summary } = task
     const seedanceDraft = await this.seedanceDraftInfo(task)
-    return { ...summary, ...(requestId ? { requestId } : {}), ...(seedanceDraft ? { seedanceDraft } : {}) }
+    const state = this.states.get(task.workspaceId), referenceId = task.snapshot.referenceIds.length === 1 ? task.snapshot.referenceIds[0] : undefined
+    const source = referenceId && state?.assets.find((asset) => asset.id === referenceId)
+    const cameraSourceAssetId = task.snapshot.model.kind === 'image' && source && (source.nodeId === task.nodeId
+      || state?.graph.nodes.some((node) => node.id === task.nodeId && node.assetId === source.id)) ? source.id : undefined
+    const imageOutputSize = task.resultIds.length ? cameraImageSize(task) : undefined
+    return { ...summary, ...(requestId ? { requestId } : {}), ...(seedanceDraft ? { seedanceDraft } : {}),
+      ...(cameraSourceAssetId ? { cameraSourceAssetId } : {}), ...(imageOutputSize ? { imageOutputSize } : {}) }
   }
   async recordTaskFailure(id: string, message: string, keys: string[], programError = false): Promise<void> {
     await mkdir(join(this.root, 'task-http'), { recursive: true, mode: 0o700 })

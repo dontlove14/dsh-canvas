@@ -7,7 +7,9 @@ import { useCanvasTextSelectionScope } from './canvasTextSelection'
 import { videoSizeAllowed } from '../shared/video'
 import { setSeedanceDraft, supportsSeedanceDraft } from '../shared/seedanceDraft'
 
-export function GenerationParameters({ model, params, disabled, onChange }: { model: PublicModel; params: GenerationParams; disabled: boolean; onChange: (params: GenerationParams) => void }) {
+export function GenerationParameters({ model, params, disabled, onChange, sizeOnly = false }: {
+  model: PublicModel; params: GenerationParams; disabled: boolean; onChange: (params: GenerationParams) => void; sizeOnly?: boolean
+}) {
   const textScope = useCanvasTextSelectionScope()
   const [open, setOpen] = useState(false)
   const trigger = useRef<HTMLButtonElement>(null)
@@ -17,6 +19,7 @@ export function GenerationParameters({ model, params, disabled, onChange }: { mo
   const choices = sizeChoices(model).filter((choice) => videoSizeAllowed(model, params, choice.ratio)
     && (!params.draft || choice.resolution === '480p'))
   const current = choices.find((choice) => choice.size === params.size)
+  const summary = sizeOnly ? [current?.ratio ?? params.size, current?.resolution].filter(Boolean).join(' · ') : paramsSummary(model, params)
   useEffect(() => { setOpen(false) }, [model.id, disabled])
   useEffect(() => {
     if (!open) return
@@ -40,12 +43,12 @@ export function GenerationParameters({ model, params, disabled, onChange }: { mo
     return () => { document.removeEventListener('pointerdown', outside); document.removeEventListener('keydown', escape, true); window.removeEventListener('resize', place); window.removeEventListener('scroll', place, true) }
   }, [open])
   return <>
-    <UiButton ref={trigger} className="dc-params-trigger" disabled={disabled} aria-label={`生成参数：${paramsSummary(model, params)}`} aria-haspopup="dialog" aria-expanded={open} aria-controls={open ? id : undefined}
-      onClick={() => setOpen((value) => !value)}><span className="dc-ratio-mini" aria-hidden="true" />{paramsSummary(model, params)}<span aria-hidden="true">{open ? '⌃' : '⌄'}</span></UiButton>
+    <UiButton ref={trigger} className="dc-params-trigger" disabled={disabled} aria-label={`生成参数：${summary}`} aria-haspopup="dialog" aria-expanded={open} aria-controls={open ? id : undefined}
+      onClick={() => setOpen((value) => !value)}><span className="dc-ratio-mini" aria-hidden="true" />{summary}<span aria-hidden="true">{open ? '⌃' : '⌄'}</span></UiButton>
     {open && createPortal(<div ref={popup} id={id} role="dialog" aria-label="生成参数" className={`dc-overlay-scope dc-generation-params nodrag nopan nowheel ${textScope}`}
       style={position} onClick={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()}
       onKeyDown={(event) => event.stopPropagation()} onBlur={(event) => { if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setOpen(false) }}>
-      {supportsSeedanceDraft(model) && <fieldset><legend>生成类型</legend>
+      {!sizeOnly && supportsSeedanceDraft(model) && <fieldset><legend>生成类型</legend>
         <UiSegments id={`${id}-draft`} label="生成类型" value={params.draft ? 'draft' : 'final'} disabled={disabled}
           options={[{ value: 'final', label: '成片' }, { value: 'draft', label: '样片' }]}
           onChange={(value) => onChange(setSeedanceDraft(params, value === 'draft'))} />
@@ -57,30 +60,30 @@ export function GenerationParameters({ model, params, disabled, onChange }: { mo
       </div></fieldset>
       <fieldset><legend>比例</legend><div className="dc-ratio-options">
         {ratioChoices(choices, current?.resolution).map((choice) =>
-          <UiButton key={choice.ratio} aria-pressed={params.size === choice.size} title={choice.size} onClick={() => onChange({ ...params, size: choice.size })}>
+          <UiButton key={choice.ratio} aria-pressed={params.size === choice.size} title={choice.size} disabled={disabled} onClick={() => onChange({ ...params, size: choice.size })}>
             <span className="dc-ratio-shape" style={{ width: Math.max(7, Math.round(18 * Math.min(1, choice.width / choice.height))), height: Math.max(7, Math.round(18 * Math.min(1, choice.height / choice.width))) }} />
             {choice.ratio === 'adaptive' ? '自动' : choice.ratio}
           </UiButton>)}
       </div></fieldset>
-      {model.capabilities.backgrounds && <fieldset><legend>背景</legend><div className="dc-param-options">
+      {!sizeOnly && model.capabilities.backgrounds && <fieldset><legend>背景</legend><div className="dc-param-options">
         {model.capabilities.backgrounds.map((option) => <UiButton key={option.value} aria-pressed={(params.background ?? 'auto') === option.value}
           onClick={() => onChange({ ...params, background: option.value as GenerationParams['background'] })}>{option.label}</UiButton>)}
       </div></fieldset>}
-      {model.capabilities.qualities && <fieldset><legend>画质</legend><div className="dc-param-options">
+      {!sizeOnly && model.capabilities.qualities && <fieldset><legend>画质</legend><div className="dc-param-options">
         {model.capabilities.qualities.map((option) => <UiButton key={option.value} aria-pressed={(params.quality ?? 'auto') === option.value}
           onClick={() => onChange({ ...params, quality: option.value as GenerationParams['quality'] })}>{option.label}</UiButton>)}
       </div></fieldset>}
-      <fieldset><legend>生成数量</legend>
+      {!sizeOnly && <fieldset><legend>生成数量</legend>
         <UiSlider label="生成数量" value={params.n} values={model.capabilities.counts} showStops showLabels disabled={disabled}
           formatValue={(count) => `${count}${model.kind === 'image' ? '张' : '条'}`} onChange={(n) => onChange({ ...params, n })} />
-      </fieldset>
-      {(model.capabilities.secondsRange || !!model.capabilities.seconds.length) && <fieldset><legend>时长</legend>
+      </fieldset>}
+      {!sizeOnly && (model.capabilities.secondsRange || !!model.capabilities.seconds.length) && <fieldset><legend>时长</legend>
         <UiSlider label="视频时长" value={params.seconds ?? model.capabilities.secondsRange?.min ?? model.capabilities.seconds[0]}
           {...model.capabilities.secondsRange} values={model.capabilities.secondsRange ? undefined : model.capabilities.seconds}
           showStops={!model.capabilities.secondsRange} showLabels={!model.capabilities.secondsRange} disabled={disabled}
           formatValue={(seconds) => `${seconds}秒`} onChange={(seconds) => onChange({ ...params, seconds })} />
       </fieldset>}
-      {model.capabilities.supportsAudioToggle && <fieldset><legend>音频</legend>
+      {!sizeOnly && model.capabilities.supportsAudioToggle && <fieldset><legend>音频</legend>
         <UiCheckbox label="生成同步音频" checked={params.generateAudio ?? true} disabled={disabled}
           onChange={(generateAudio) => onChange({ ...params, generateAudio })} />
       </fieldset>}

@@ -34,6 +34,7 @@ import { MediaImportSchema } from '../shared/mediaImports'
 import { MediaImports } from './media/imports'
 import { OperatorControlSchema } from '../shared/canvasApi/contracts'
 import { supportsSeedanceDraft, seedanceFinalResolutions } from '../shared/seedanceDraft'
+import { CameraGenerationSchema, cameraImageSize, cameraPrompt, cameraSourceTask, inheritedCameraSize, supportsCamera, type CameraGeneration } from '../shared/multiangleCamera'
 
 export interface CanvasConfig {
   dataDir: string; maxConcurrentTasks: number; pollIntervalMs: number; requestTimeoutMs: number; imageRequestTimeoutMs?: number
@@ -176,13 +177,15 @@ export class CanvasService {
     const receipt = await this.store.db.get('SELECT committed_revision AS revision,commit_hash AS commitHash,has_changes AS hasChanges FROM canvas_mutations WHERE canvas_id=? AND mutation_id=?', [canvas, input.mutationId])
     return { ...snapshot, mutation: { id: input.mutationId, replay, ...receipt } }
   }
-  async generate(canvas: string, nodeId: string, revision: number, requestId: string = randomUUID(), mock = false, tts = false, beforeCommit?: () => void, finalize?: SeedanceFinalize): Promise<Task> {
+  async generate(canvas: string, nodeId: string, revision: number, requestId: string = randomUUID(), mock = false, tts = false, beforeCommit?: () => void, finalize?: SeedanceFinalize, camera?: CameraGeneration): Promise<Task> {
     let acceptedTaskId = ''
     let ttsCredentialRef: string | undefined
     let sourceCredentialRef: string | undefined
     if (finalize) finalize = SeedanceFinalizeSchema.parse(finalize)
+    if (camera) camera = CameraGenerationSchema.parse(camera)
+    if (camera && (mock || tts || finalize)) throw new CanvasError('多角度编辑不能与其他生成模式合并')
     if (finalize && (mock || tts)) throw new CanvasError('只有视频任务可基于样片生成成片')
-    const requestHash = hash({ canvas, nodeId, revision, ...(mock ? { mock: true } : {}), ...(tts ? { tts: true } : {}), ...(finalize ? { finalize } : {}) })
+    const requestHash = hash({ canvas, nodeId, revision, ...(mock ? { mock: true } : {}), ...(tts ? { tts: true } : {}), ...(finalize ? { finalize } : {}), ...(camera ? { camera } : {}) })
     const task = await this.store.update(canvas, async (state) => {
       const replay = await this.store.db.get('SELECT task_id,request_hash FROM task_details WHERE request_id=?', [requestId])
       if (replay) {
@@ -194,9 +197,29 @@ export class CanvasService {
       await this.store.requireStorage()
       if (state.graphRevision !== revision) throw new CanvasError('请先保存当前画布后再生成', 409, 'GRAPH_CONFLICT')
       const node = state.graph.nodes.find((n) => n.id === nodeId)
-      if (!node || !isGeneration(node.kind)) throw new CanvasError('请选择生成节点')
+      if (!node || (!camera && !isGeneration(node.kind))) throw new CanvasError('请选择生成节点')
       let snapshot: AnyTaskSnapshot
-      if (finalize) {
+      if (camera) {
+        const source = state.assets.find((asset) => asset.id === camera!.sourceAssetId)
+        const sourceTask = source && cameraSourceTask(source, state.tasks)
+        const belongs = node.kind === 'image-asset' && node.assetId === source?.id
+          || sourceTask?.nodeId === node.id
+        if (!['image-asset', 'image-generation'].includes(node.kind) || !source || source.kind !== 'image' || !belongs)
+          throw new CanvasError('请选择此图片节点的真实原图或历史结果', 409, 'CAMERA_SOURCE_INVALID')
+        const ready = await this.store.db.get('SELECT file_state FROM canvas_assets WHERE canvas_id=? AND id=?', [canvas, source.id])
+        if (ready?.file_state !== 'ready') throw new CanvasError('参考图原文件尚未保存', 409, 'CAMERA_SOURCE_INVALID')
+        const model = this.store.model(camera.modelId).model
+        if (!supportsCamera(model)) throw new CanvasError('请选择支持参考图编辑的生图模型', 400, 'CAMERA_MODEL_INVALID')
+        if (sourceTask) {
+          const originalSize = cameraImageSize(sourceTask)
+          if (!originalSize?.size) throw new CanvasError('无法读取原图的生成尺寸', 409, 'CAMERA_SIZE_UNAVAILABLE')
+          const size = inheritedCameraSize(originalSize, model)
+          if (!size) throw new CanvasError('当前模型不支持原图的宽高比和分辨率，请选择其他模型', 400, 'CAMERA_SIZE_MISMATCH')
+          if (camera.params.size !== size) throw new CanvasError('生成图须沿用原图的宽高比和分辨率', 400, 'CAMERA_SIZE_MISMATCH')
+        }
+        snapshot = { model, prompt: cameraPrompt(model, camera.pose, camera.instruction), params: camera.params, referenceIds: [source.id] }
+        validateGeneration(snapshot, state.assets)
+      } else if (finalize) {
         const source = state.tasks.find((task) => task.id === finalize.taskId)
         if (node.kind !== 'video-generation' || !source || source.nodeId !== nodeId
           || source.workspaceId !== canvas || !supportsSeedanceDraft(source.snapshot.model)
@@ -541,8 +564,8 @@ export class CanvasService {
         if (request.method === 'POST') return json(await this.mediaImports.copy(id, MediaImportSchema.parse(await request.json())))
       }
       if (['generate', 'mock-generate', 'tts-generate'].includes(suffix) && request.method === 'POST') {
-        const body = z.object({ nodeId: IdSchema, revision: z.number().int().nonnegative(), requestId: IdSchema, finalize: SeedanceFinalizeSchema.optional() }).strict().parse(await request.json())
-        const task = await this.generate(await requireCanvas(), body.nodeId, body.revision, body.requestId, suffix === 'mock-generate', suffix === 'tts-generate', undefined, body.finalize)
+        const body = z.object({ nodeId: IdSchema, revision: z.number().int().nonnegative(), requestId: IdSchema, finalize: SeedanceFinalizeSchema.optional(), camera: CameraGenerationSchema.optional() }).strict().parse(await request.json())
+        const task = await this.generate(await requireCanvas(), body.nodeId, body.revision, body.requestId, suffix === 'mock-generate', suffix === 'tts-generate', undefined, body.finalize, body.camera)
         return json(await this.store.taskSummary(task, body.requestId), 202)
       }
       if (suffix === 'task-search' && request.method === 'GET') return json(await this.store.searchTasks(parseTaskSearchParams(url.searchParams)))

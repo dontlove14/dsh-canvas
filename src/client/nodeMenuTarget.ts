@@ -8,9 +8,9 @@ export function nodeMenuState(graph: CanvasGraph, env: NodeCreationEnvironment, 
   const node = graph.nodes.find((item) => item.id === target.nodeId)
   if (!node) return undefined
   const history = hasGenerationHistory(node, env.tasks)
-  const cards = history ? generationHistory(node.id, env.tasks, env.assets) : []
-  const results = isGeneration(node.kind) ? history ? cards.flatMap((card) => card.results) : nodeResults(node.id, env.tasks, env.assets)
-    : env.assets.filter((asset) => asset.id === node.assetId)
+  const cards = history ? generationHistory(node.id, env.tasks, env.assets, node.kind === 'image-asset') : []
+  const results = [...(history ? cards.flatMap((card) => card.results) : isGeneration(node.kind) ? nodeResults(node.id, env.tasks, env.assets) : []),
+    ...env.assets.filter((asset) => asset.id === node.assetId)]
   const main = history ? cards[0]?.results[0] : results.find((asset) => asset.id === node.selectedResultId) ?? results[0]
   const asset = target.assetId ? results.find((item) => item.id === target.assetId) : undefined
   return { node, asset, main, history, expanded: !!env.expandedGroups[node.id], stacked: history || results.length > 1 }
